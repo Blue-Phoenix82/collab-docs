@@ -6,11 +6,12 @@
  * Role hierarchy: OWNER > EDITOR > VIEWER
  */
 
-import prisma from '../config/database.js';
+import {
+  resolveDocumentAccess,
+  hasRoleAtLeast,
+} from '../services/document-access.service.js';
 import { errorResponse } from '../utils/response.js';
 import logger from '../config/logger.js';
-
-const ROLE_RANK = { VIEWER: 1, EDITOR: 2, OWNER: 3 };
 
 /**
  * Middleware factory that checks whether the authenticated user has at least
@@ -33,48 +34,28 @@ export function requireDocumentAccess(requiredRole) {
         return errorResponse(res, 'Document ID is required.', 400);
       }
 
-      // Check if user is the document owner
-      const document = await prisma.document.findUnique({
-        where: { id: docId },
-        select: { id: true, ownerId: true },
-      });
+      const access = await resolveDocumentAccess(docId, userId);
 
-      if (!document) {
+      if (!access) {
         return errorResponse(res, 'Document not found.', 404);
       }
 
-      // OWNER always has full access
-      if (document.ownerId === userId) {
-        req.document = document;
-        req.userDocumentRole = 'OWNER';
-        return next();
-      }
+      const { document, role } = access;
 
-      // Look up member role
-      const membership = await prisma.documentMember.findUnique({
-        where: {
-          documentId_userId: { documentId: docId, userId },
-        },
-        select: { role: true },
-      });
-
-      if (!membership) {
+      if (!role) {
         return errorResponse(res, 'You do not have access to this document.', 403);
       }
 
-      const userRank = ROLE_RANK[membership.role] ?? 0;
-      const requiredRank = ROLE_RANK[requiredRole] ?? 0;
-
-      if (userRank < requiredRank) {
+      if (!hasRoleAtLeast(role, requiredRole)) {
         return errorResponse(
           res,
-          `This action requires ${requiredRole} access. Your current role is ${membership.role}.`,
+          `This action requires ${requiredRole} access. Your current role is ${role}.`,
           403,
         );
       }
 
       req.document = document;
-      req.userDocumentRole = membership.role;
+      req.userDocumentRole = role;
       next();
     } catch (err) {
       logger.error('Error in requireDocumentAccess middleware', { error: err.message });

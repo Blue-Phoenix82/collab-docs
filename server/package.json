@@ -8,8 +8,8 @@
   "scripts": {
     "dev": "nodemon --watch src --ext js src/server.js",
     "start": "node src/server.js",
-    "test": "node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --forceExit --detectOpenHandles",
-    "test:coverage": "node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --coverage --forceExit",
+    "test": "node --experimental-vm-modules ../node_modules/jest/bin/jest.js --forceExit --detectOpenHandles",
+    "test:coverage": "node --experimental-vm-modules ../node_modules/jest/bin/jest.js --coverage --forceExit",
     "lint": "eslint src tests --ext .js",
     "db:migrate": "prisma migrate dev",
     "db:generate": "prisma generate",
@@ -48,9 +48,6 @@
     "transform": {},
     "setupFiles": [
       "<rootDir>/tests/env.cjs"
-    ],
-    "extensionsToTreatAsEsm": [
-      ".js"
     ],
     "moduleNameMapper": {
       "^(\\.{1,2}/.*)\\.js$": "$1"

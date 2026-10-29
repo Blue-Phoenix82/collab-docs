@@ -2,7 +2,7 @@
 
 Date: 2026-10-29
 Repository: `C:\MultiUser Doc SYS`
-Status: audit complete; no application code changed.
+Status: Phase 0 complete (commit `024fff1`); Phase 1a implementation complete; integration tests written but not yet executed because no test database is available.
 
 ## Bottom line
 
@@ -20,8 +20,8 @@ The repository is small, but the critical defects cross layers:
 
 - WebSocket authorization, Yjs persistence, Prisma schema, and the editor all touch the same document lifecycle.
 - API response shapes are mismatched between server controllers and client services.
-- The test suite currently risks wiping the development database.
-- There is no Git repository, so worktrees and safe merges are unavailable.
+- Phase 0 added a mandatory isolated-test-database guard; it is complete.
+- Git is initialized with a Phase 0 baseline commit, so worktrees and safe merges are now available.
 
 Parallel sessions are reasonable only after Phase 0 is complete, Git is initialized, and the server/client contract is frozen. A fallback split is included at the end.
 
@@ -363,7 +363,7 @@ Use only if the user explicitly wants parallel work. Complete Phase 0 and freeze
 
 ## First implementation task
 
-**Make WebSocket collaboration writes fail closed.**
+**Make WebSocket collaboration writes fail closed.** — completed in S1; see the session log below.
 
 This is the smallest high-severity change:
 
@@ -390,7 +390,7 @@ Changed files:
 - `client/package.json` — added `type-check` script.
 - `client/.eslintrc.cjs` — added ESLint configuration.
 - `client/src/components/Dashboard/DocumentCard.tsx` — removed an unused eslint-disable directive.
-- `server/package.json` — server entry point changed to `src/server.js`; Jest `setupFiles` added; Jest binary path fixed for workspace hoisting.
+- `server/package.json` — server entry point changed to `src/server.js`; Jest `setupFiles` added (Jest ESM config and binary path were corrected in S1).
 - `server/src/app.js` — no longer starts listening or owns process lifecycle.
 - `server/src/server.js` — new process entry point with listen and graceful shutdown.
 - `server/nodemon.json` — updated to run `src/server.js`.
@@ -425,4 +425,56 @@ Next session:
 
 - S1: WebSocket write authorization only.
 - Read: `server/src/websocket/handlers/collaboration.handler.js`, `server/src/websocket/rooms.js`, `server/src/middleware/authorize.js`, `server/tests/collaboration.test.js`.
+
+### Session log — S1 — 2026-10-29
+
+Status: partial — implementation complete; integration tests written but not executed because no test database is available.
+
+Changed files:
+
+- `server/src/services/document-access.service.js` — new canonical `resolveDocumentAccess()` and `hasRoleAtLeast()` shared by REST and Socket.IO.
+- `server/src/middleware/authorize.js` — now uses the shared resolver; no duplicate role logic.
+- `server/src/websocket/handlers/collaboration.handler.js` — stores the authorized role on the socket at join; requires a prior authorized join and OWNER/EDITOR for `yjs-update` and `document-save`; validates doc IDs and update payloads; enforces a 1 MiB update limit and 100-updates-per-5-seconds rate limit; rejects null/non-object payloads; never creates a room from a write path; skips pending saves when the room is already gone; uses an explicit remote origin for Yjs updates.
+- `server/src/websocket/rooms.js` — added `getRoomDocIfExists()` so write paths cannot create rooms.
+- `server/src/websocket/index.js` — removed query-string token acceptance; tokens must use `handshake.auth.token`.
+- `server/tests/collaboration.test.js` — added write-authorization, payload, size, rate-limit, and query-token regression tests.
+- `server/package.json` — fixed the Phase 0 Jest configuration: removed the invalid `extensionsToTreatAsEsm: ['.js']` option and corrected the hoisted Jest binary path from `../../` to `../`.
+- `docs/IMPLEMENTATION_HANDOVER.md` — this session log and status updates.
+
+Commands run:
+
+- `npm run lint` (root) → pass.
+- `npm run type-check` (root) → pass.
+- Imported `server/src/app.js` and checked `httpServer.listening` → `false`.
+- `jest --listTests` → pass; discovers all 4 server test suites.
+- Temporary in-memory Socket.IO/Prisma harness → pass, 31 assertions covering resolver roles, viewer denial, editor/owner acceptance, unjoined denial, non-member denial, no room creation, malformed payloads, oversized payloads, and the REST middleware.
+- `npm test --workspace=server` → fails safely at the test-database guard: 4 suites failed, 0 tests run, `TEST_DATABASE_URL is required to run tests.` PostgreSQL and Docker are unavailable in this environment.
+- `npm test -- --runInBand tests/collaboration.test.js` with a deliberately unreachable `TEST_DATABASE_URL` → 15 tests discovered and loaded; all failed at `prisma.$connect()` with `Can't reach database server at localhost:5432`. No import or syntax errors.
+
+Tests added:
+
+- Valid JWT connects; missing, invalid, and query-string-only tokens are rejected.
+- VIEWER `yjs-update` is rejected and is not persisted or relayed.
+- VIEWER `document-save` is rejected.
+- Unjoined EDITOR writes are rejected without creating a room.
+- Non-member join and writes are rejected without creating a room.
+- EDITOR and OWNER `yjs-update` and `document-save` are accepted.
+- Malformed, null, and oversized update payloads are rejected.
+- Excessive `yjs-update` events are rate-limited.
+
+Known issues / remaining risks:
+
+- The integration suite has not run against a real PostgreSQL test database. Run it before treating Phase 1a as fully verified.
+- The authorized role is cached at join time. Revoking a membership does not affect an already-connected socket until it rejoins or reconnects. Revalidation/revocation handling remains open.
+- `cursor-update` and `awareness-update` still lack a join/role check; they are not document writes but can be injected into a room by any authenticated socket. Address in Phase 2/4.
+- `document-save` is not rate-limited; Phase 4.
+- Pending saves are still lost when the last user disconnects; Phase 1b must flush before deleting the room.
+- `persistDocument()` still uses `Y.Text('content')` while TipTap uses `Y.XmlFragment('content')`; no `yjsState` load/seed exists yet. Phase 1b.
+- Every save still creates a revision; revision throttling remains Phase 1b/3.
+
+Next session:
+
+- S2: canonical Yjs persistence and sync.
+- First task: add `Document.yjsState` and `Document.contentFormat` to the Prisma schema, create a migration, load/seed room state on join, and switch TipTap/server content to `Y.XmlFragment('content')`.
+- Read: `server/prisma/schema.prisma`, `server/src/websocket/handlers/collaboration.handler.js`, `server/src/websocket/rooms.js`, `client/src/hooks/useCollaboration.ts`, `server/src/services/revision.service.js`.
 

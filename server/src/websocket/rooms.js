@@ -119,6 +119,17 @@ export function getRoomDoc(docId) {
 }
 
 /**
+ * Get the Y.Doc for an existing room without creating one.
+ * Used by write paths so an unauthorized or stale event can never instantiate
+ * a room as a side effect.
+ * @param {string} docId
+ * @returns {Y.Doc | null}
+ */
+export function getRoomDocIfExists(docId) {
+  return rooms.get(docId)?.ydoc ?? null;
+}
+
+/**
  * Get total number of active rooms.
  * @returns {number}
  */

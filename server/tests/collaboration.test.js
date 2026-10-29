@@ -1,14 +1,21 @@
 /**
  * tests/collaboration.test.js
- * WebSocket/Socket.IO collaboration tests.
+ * WebSocket/Socket.IO collaboration and write-authorization tests.
  */
 
+import * as Y from 'yjs';
 import { io as ioc } from 'socket.io-client';
 import { httpServer } from '../src/app.js';
+import { getRoomCount } from '../src/websocket/rooms.js';
+import {
+  MAX_YJS_UPDATE_BYTES,
+  YJS_UPDATE_RATE_MAX,
+} from '../src/websocket/handlers/collaboration.handler.js';
 import {
   createTestUser,
   createTestDocument,
   addDocumentMember,
+  prisma,
 } from './setup.js';
 
 let serverAddress;
@@ -37,7 +44,139 @@ function createClient(token) {
     auth: { token },
     transports: ['websocket'],
     autoConnect: true,
+    reconnection: false,
   });
+}
+
+/**
+ * Connect and resolve once the socket is ready.
+ * @param {string} token
+ * @returns {Promise<import('socket.io-client').Socket>}
+ */
+function connectClient(token) {
+  return new Promise((resolve, reject) => {
+    const client = createClient(token);
+    const timer = setTimeout(() => {
+      client.disconnect();
+      reject(new Error('Socket connection timed out.'));
+    }, 5000);
+
+    function cleanup() {
+      clearTimeout(timer);
+      client.off('connect', onConnect);
+      client.off('connect_error', onError);
+    }
+
+    function onConnect() {
+      cleanup();
+      resolve(client);
+    }
+
+    function onError(err) {
+      cleanup();
+      client.disconnect();
+      reject(err);
+    }
+
+    client.once('connect', onConnect);
+    client.once('connect_error', onError);
+  });
+}
+
+/**
+ * Join a document room and wait for the initial state.
+ * @param {import('socket.io-client').Socket} client
+ * @param {string} docId
+ * @returns {Promise<string>}
+ */
+function joinDocument(client, docId) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error('join-document timed out.'));
+    }, 5000);
+
+    function cleanup() {
+      clearTimeout(timer);
+      client.off('yjs-initial-state', onInitialState);
+      client.off('error', onError);
+    }
+
+    function onInitialState({ docId: joinedDocId }) {
+      cleanup();
+      resolve(joinedDocId);
+    }
+
+    function onError({ message }) {
+      cleanup();
+      reject(new Error(message));
+    }
+
+    client.once('yjs-initial-state', onInitialState);
+    client.once('error', onError);
+    client.emit('join-document', docId);
+  });
+}
+
+/**
+ * Wait for one event, rejecting on timeout.
+ * @param {import('socket.io-client').Socket} client
+ * @param {string} event
+ * @param {number} [timeoutMs]
+ * @returns {Promise<any>}
+ */
+function waitForEvent(client, event, timeoutMs = 3000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      client.off(event, onEvent);
+      reject(new Error(`Timed out waiting for "${event}".`));
+    }, timeoutMs);
+
+    function onEvent(payload) {
+      clearTimeout(timer);
+      client.off(event, onEvent);
+      resolve(payload);
+    }
+
+    client.once(event, onEvent);
+  });
+}
+
+/**
+ * Assert that an event does not arrive within a short window.
+ * @param {import('socket.io-client').Socket} client
+ * @param {string} event
+ * @param {number} [timeoutMs]
+ * @returns {Promise<void>}
+ */
+function expectNoEvent(client, event, timeoutMs = 400) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      client.off(event, onEvent);
+      resolve();
+    }, timeoutMs);
+
+    function onEvent(payload) {
+      clearTimeout(timer);
+      client.off(event, onEvent);
+      reject(new Error(`Unexpected "${event}" event: ${JSON.stringify(payload)}`));
+    }
+
+    client.once(event, onEvent);
+  });
+}
+
+/**
+ * Build a valid Yjs update for the legacy Y.Text('content') type.
+ * @param {string} text
+ * @returns {Uint8Array}
+ */
+function makeUpdate(text = 'hello') {
+  const doc = new Y.Doc();
+  doc.getText('content').insert(0, text);
+  const update = Y.encodeStateAsUpdate(doc);
+  doc.destroy();
+  return update;
 }
 
 describe('WebSocket Authentication', () => {
@@ -60,6 +199,7 @@ describe('WebSocket Authentication', () => {
     const client = ioc(serverAddress, {
       auth: {},
       transports: ['websocket'],
+      reconnection: false,
     });
 
     client.on('connect_error', (err) => {
@@ -78,6 +218,7 @@ describe('WebSocket Authentication', () => {
     const client = ioc(serverAddress, {
       auth: { token: 'invalid.jwt.token' },
       transports: ['websocket'],
+      reconnection: false,
     });
 
     client.on('connect_error', (err) => {
@@ -89,6 +230,27 @@ describe('WebSocket Authentication', () => {
     client.on('connect', () => {
       client.disconnect();
       done(new Error('Should have rejected invalid token'));
+    });
+  });
+
+  it('rejects a token supplied only in the query string', (done) => {
+    createTestUser().then(({ token }) => {
+      const client = ioc(serverAddress, {
+        query: { token },
+        transports: ['websocket'],
+        reconnection: false,
+      });
+
+      client.on('connect_error', (err) => {
+        expect(err.message).toMatch(/Authentication required/i);
+        client.disconnect();
+        done();
+      });
+
+      client.on('connect', () => {
+        client.disconnect();
+        done(new Error('Should not accept a query-string token'));
+      });
     });
   });
 });
@@ -166,4 +328,274 @@ describe('WebSocket Room Joining', () => {
         });
       });
   });
+});
+
+describe('WebSocket write authorization', () => {
+  it('rejects yjs-update from a VIEWER and does not persist it', async () => {
+    const { user: owner, token: ownerToken } = await createTestUser({
+      email: 'ws-write-owner-viewer@test.com',
+    });
+    const { user: viewer, token: viewerToken } = await createTestUser({
+      email: 'ws-write-viewer@test.com',
+    });
+    const doc = await createTestDocument(owner.id, { content: 'original content' });
+    await addDocumentMember(doc.id, viewer.id, 'VIEWER');
+
+    const ownerClient = await connectClient(ownerToken);
+    const viewerClient = await connectClient(viewerToken);
+
+    try {
+      await joinDocument(ownerClient, doc.id);
+      await joinDocument(viewerClient, doc.id);
+
+      const errorPromise = waitForEvent(viewerClient, 'error');
+      const noRelayPromise = expectNoEvent(ownerClient, 'yjs-update', 500);
+
+      viewerClient.emit('yjs-update', {
+        docId: doc.id,
+        update: makeUpdate('viewer edit'),
+      });
+
+      const { message } = await errorPromise;
+      expect(message).toMatch(/permission/i);
+      await noRelayPromise;
+
+      const stored = await prisma.document.findUnique({
+        where: { id: doc.id },
+        select: { content: true },
+      });
+      expect(stored.content).toBe('original content');
+    } finally {
+      viewerClient.disconnect();
+      ownerClient.disconnect();
+    }
+  }, 10000);
+
+  it('rejects document-save from a VIEWER', async () => {
+    const { user: owner, token: ownerToken } = await createTestUser({
+      email: 'ws-save-owner-viewer@test.com',
+    });
+    const { user: viewer, token: viewerToken } = await createTestUser({
+      email: 'ws-save-viewer@test.com',
+    });
+    const doc = await createTestDocument(owner.id);
+    await addDocumentMember(doc.id, viewer.id, 'VIEWER');
+
+    const ownerClient = await connectClient(ownerToken);
+    const viewerClient = await connectClient(viewerToken);
+
+    try {
+      await joinDocument(ownerClient, doc.id);
+      await joinDocument(viewerClient, doc.id);
+
+      const errorPromise = waitForEvent(viewerClient, 'error');
+      viewerClient.emit('document-save', { docId: doc.id });
+
+      const { message } = await errorPromise;
+      expect(message).toMatch(/permission/i);
+    } finally {
+      viewerClient.disconnect();
+      ownerClient.disconnect();
+    }
+  }, 10000);
+
+  it('rejects writes from an unjoined EDITOR without creating a room', async () => {
+    const { user: owner } = await createTestUser({
+      email: 'ws-unjoined-owner@test.com',
+    });
+    const { user: editor, token: editorToken } = await createTestUser({
+      email: 'ws-unjoined-editor@test.com',
+    });
+    const doc = await createTestDocument(owner.id);
+    await addDocumentMember(doc.id, editor.id, 'EDITOR');
+
+    const editorClient = await connectClient(editorToken);
+    const roomsBefore = getRoomCount();
+
+    try {
+      const updateErrorPromise = waitForEvent(editorClient, 'error');
+      editorClient.emit('yjs-update', {
+        docId: doc.id,
+        update: makeUpdate('unjoined edit'),
+      });
+      expect((await updateErrorPromise).message).toMatch(/join/i);
+
+      const saveErrorPromise = waitForEvent(editorClient, 'error');
+      editorClient.emit('document-save', { docId: doc.id });
+      expect((await saveErrorPromise).message).toMatch(/join/i);
+
+      expect(getRoomCount()).toBe(roomsBefore);
+    } finally {
+      editorClient.disconnect();
+    }
+  }, 10000);
+
+  it('rejects writes from a non-member', async () => {
+    const { user: owner } = await createTestUser({
+      email: 'ws-nonmember-owner@test.com',
+    });
+    const { token: otherToken } = await createTestUser({
+      email: 'ws-nonmember-other@test.com',
+    });
+    const doc = await createTestDocument(owner.id);
+
+    const otherClient = await connectClient(otherToken);
+    const roomsBefore = getRoomCount();
+
+    try {
+      const joinErrorPromise = waitForEvent(otherClient, 'error');
+      otherClient.emit('join-document', doc.id);
+      expect((await joinErrorPromise).message).toMatch(/access denied/i);
+
+      const writeErrorPromise = waitForEvent(otherClient, 'error');
+      otherClient.emit('yjs-update', {
+        docId: doc.id,
+        update: makeUpdate('non-member edit'),
+      });
+      expect((await writeErrorPromise).message).toMatch(/join/i);
+
+      expect(getRoomCount()).toBe(roomsBefore);
+    } finally {
+      otherClient.disconnect();
+    }
+  }, 10000);
+
+  it('accepts yjs-update and document-save from an EDITOR', async () => {
+    const { user: owner, token: ownerToken } = await createTestUser({
+      email: 'ws-editor-owner@test.com',
+    });
+    const { user: editor, token: editorToken } = await createTestUser({
+      email: 'ws-editor-writer@test.com',
+    });
+    const doc = await createTestDocument(owner.id);
+    await addDocumentMember(doc.id, editor.id, 'EDITOR');
+
+    const ownerClient = await connectClient(ownerToken);
+    const editorClient = await connectClient(editorToken);
+
+    try {
+      await joinDocument(ownerClient, doc.id);
+      await joinDocument(editorClient, doc.id);
+
+      const relayPromise = waitForEvent(ownerClient, 'yjs-update');
+      const noErrorPromise = expectNoEvent(editorClient, 'error', 500);
+      editorClient.emit('yjs-update', {
+        docId: doc.id,
+        update: Array.from(makeUpdate('editor edit')),
+      });
+
+      const relayed = await relayPromise;
+      expect(relayed.docId).toBe(doc.id);
+      await noErrorPromise;
+
+      const savedPromise = waitForEvent(editorClient, 'document-saved');
+      editorClient.emit('document-save', { docId: doc.id });
+      const saved = await savedPromise;
+      expect(saved.docId).toBe(doc.id);
+    } finally {
+      editorClient.disconnect();
+      ownerClient.disconnect();
+    }
+  }, 10000);
+
+  it('accepts yjs-update and document-save from the OWNER', async () => {
+    const { user: owner, token: ownerToken } = await createTestUser({
+      email: 'ws-owner-writer@test.com',
+    });
+    const { user: editor, token: editorToken } = await createTestUser({
+      email: 'ws-owner-editor@test.com',
+    });
+    const doc = await createTestDocument(owner.id);
+    await addDocumentMember(doc.id, editor.id, 'EDITOR');
+
+    const ownerClient = await connectClient(ownerToken);
+    const editorClient = await connectClient(editorToken);
+
+    try {
+      await joinDocument(ownerClient, doc.id);
+      await joinDocument(editorClient, doc.id);
+
+      const relayPromise = waitForEvent(editorClient, 'yjs-update');
+      const noErrorPromise = expectNoEvent(ownerClient, 'error', 500);
+      ownerClient.emit('yjs-update', {
+        docId: doc.id,
+        update: makeUpdate('owner edit'),
+      });
+
+      const relayed = await relayPromise;
+      expect(relayed.docId).toBe(doc.id);
+      await noErrorPromise;
+
+      const savedPromise = waitForEvent(ownerClient, 'document-saved');
+      ownerClient.emit('document-save', { docId: doc.id });
+      const saved = await savedPromise;
+      expect(saved.docId).toBe(doc.id);
+    } finally {
+      editorClient.disconnect();
+      ownerClient.disconnect();
+    }
+  }, 10000);
+
+  it('rejects malformed and oversized updates', async () => {
+    const { user: owner } = await createTestUser({
+      email: 'ws-payload-owner@test.com',
+    });
+    const { user: editor, token: editorToken } = await createTestUser({
+      email: 'ws-payload-editor@test.com',
+    });
+    const doc = await createTestDocument(owner.id);
+    await addDocumentMember(doc.id, editor.id, 'EDITOR');
+
+    const editorClient = await connectClient(editorToken);
+
+    try {
+      await joinDocument(editorClient, doc.id);
+
+      const malformedPromise = waitForEvent(editorClient, 'error');
+      editorClient.emit('yjs-update', { docId: doc.id, update: 'not-bytes' });
+      expect((await malformedPromise).message).toMatch(/invalid/i);
+
+      const nullPayloadPromise = waitForEvent(editorClient, 'error');
+      editorClient.emit('yjs-update', null);
+      expect((await nullPayloadPromise).message).toMatch(/invalid document id/i);
+
+      const oversizedPromise = waitForEvent(editorClient, 'error');
+      editorClient.emit('yjs-update', {
+        docId: doc.id,
+        update: new Uint8Array(MAX_YJS_UPDATE_BYTES + 1),
+      });
+      expect((await oversizedPromise).message).toMatch(/exceeds|too large/i);
+    } finally {
+      editorClient.disconnect();
+    }
+  }, 15000);
+
+  it('rate-limits excessive yjs-update events', async () => {
+    const { user: owner } = await createTestUser({
+      email: 'ws-rate-owner@test.com',
+    });
+    const { user: editor, token: editorToken } = await createTestUser({
+      email: 'ws-rate-editor@test.com',
+    });
+    const doc = await createTestDocument(owner.id);
+    await addDocumentMember(doc.id, editor.id, 'EDITOR');
+
+    const editorClient = await connectClient(editorToken);
+
+    try {
+      await joinDocument(editorClient, doc.id);
+
+      const update = makeUpdate('rate limit');
+      const errorPromise = waitForEvent(editorClient, 'error', 5000);
+
+      for (let i = 0; i <= YJS_UPDATE_RATE_MAX; i += 1) {
+        editorClient.emit('yjs-update', { docId: doc.id, update });
+      }
+
+      const { message } = await errorPromise;
+      expect(message).toMatch(/too many/i);
+    } finally {
+      editorClient.disconnect();
+    }
+  }, 15000);
 });

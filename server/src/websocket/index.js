@@ -31,10 +31,9 @@ export function initializeWebSocket(httpServer) {
   // ── Authentication Middleware ─────────────────────────────────────────────
   io.use((socket, next) => {
     try {
-      // Accept token from query string or auth object (for flexibility)
-      const token =
-        socket.handshake.auth?.token ||
-        socket.handshake.query?.token;
+      // Accept the token only from the Socket.IO auth object. Query-string
+      // tokens leak into proxy logs, browser history, and referrer headers.
+      const token = socket.handshake.auth?.token;
 
       if (!token) {
         return next(new Error('Authentication required. Provide a token in handshake.auth.token'));
