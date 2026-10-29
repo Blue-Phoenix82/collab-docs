@@ -39,12 +39,17 @@ model User {
 }
 
 model Document {
-  id        String   @id @default(uuid())
-  title     String   @default("Untitled Document") @db.VarChar(500)
-  content   String   @default("") @db.Text
-  ownerId   String   @map("owner_id")
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+  id            String   @id @default(uuid())
+  title         String   @default("Untitled Document") @db.VarChar(500)
+  // Derived plain-text snapshot for search, revisions, and non-collaborative reads.
+  content       String   @default("") @db.Text
+  // Canonical Yjs document state (Y.encodeStateAsUpdate).
+  yjsState      Bytes?   @map("yjs_state")
+  // Identifies how yjsState/content were produced. "legacy" means no Yjs state yet.
+  contentFormat String   @default("legacy") @map("content_format") @db.VarChar(32)
+  ownerId       String   @map("owner_id")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
   // Relations
   owner     User               @relation("DocumentOwner", fields: [ownerId], references: [id], onDelete: Cascade)

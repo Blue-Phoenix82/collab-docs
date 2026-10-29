@@ -50,6 +50,7 @@ export function useCollaboration(documentId: string): UseCollaborationReturn {
   const accessToken = useAuthStore((s) => s.accessToken);
 
   const ydocRef = useRef<Y.Doc | null>(null);
+  const joinedRef = useRef(false);
   const [ydocReady, setYdocReady] = useState(false);
 
   const [isConnected, setIsConnected] = useState(false);
@@ -71,24 +72,47 @@ export function useCollaboration(documentId: string): UseCollaborationReturn {
     function onConnect() {
       setIsConnected(true);
       setSaveStatus('saved');
-      // Join the document room
-      socket.emit('join-document', documentId);
+      joinedRef.current = false;
+
+      // Exchange state vectors: the server replies with only the updates this
+      // client is missing, then we upload any local/offline state it lacks.
+      socket.emit('join-document', {
+        docId: documentId,
+        stateVector: Y.encodeStateVector(ydoc),
+      });
     }
 
     function onDisconnect() {
+      joinedRef.current = false;
       setIsConnected(false);
       setSaveStatus('offline');
     }
 
-    // 4. Receive full initial Y.Doc state on join
-    function onInitialState({ update }: { docId: string; update: ArrayBuffer | Uint8Array }) {
-      Y.applyUpdate(ydoc, new Uint8Array(update));
+    // 4. Receive the missing Y.Doc state and the server's state vector
+    function onInitialState({
+      update,
+      stateVector,
+    }: {
+      docId: string;
+      update: ArrayBuffer | Uint8Array;
+      stateVector?: ArrayBuffer | Uint8Array;
+    }) {
+      Y.applyUpdate(ydoc, new Uint8Array(update), 'remote');
+      joinedRef.current = true;
       setYdocReady(true);
+
+      if (stateVector) {
+        const missingLocal = Y.encodeStateAsUpdate(ydoc, new Uint8Array(stateVector));
+        // An empty Yjs update is two bytes; avoid sending it.
+        if (missingLocal.length > 2) {
+          socket.emit('yjs-update', { docId: documentId, update: missingLocal });
+        }
+      }
     }
 
     // 5. Receive incremental updates from peers (relayed by server)
     function onYjsUpdate({ update }: { docId: string; update: ArrayBuffer | Uint8Array }) {
-      Y.applyUpdate(ydoc, new Uint8Array(update));
+      Y.applyUpdate(ydoc, new Uint8Array(update), 'remote');
     }
 
     // 6. Presence updates
@@ -120,15 +144,21 @@ export function useCollaboration(documentId: string): UseCollaborationReturn {
 
     // 8. Observe local Y.Doc changes → emit to server
     function onYDocUpdate(update: Uint8Array, origin: unknown) {
-      // Don't re-emit updates that came FROM the server (origin = 'remote')
+      // Don't re-emit updates that came FROM the server (origin = 'remote').
       if (origin === 'remote') return;
-      socket.emit('yjs-update', { docId: documentId, update: Array.from(update) });
+
+      // Offline/not-yet-joined changes are uploaded by the state-vector sync
+      // step after reconnecting, so don't send them into a closed room.
+      if (!socket.connected || !joinedRef.current) return;
+
+      socket.emit('yjs-update', { docId: documentId, update });
       setSaveStatus('saving');
     }
 
     ydoc.on('update', onYDocUpdate);
 
     return () => {
+      joinedRef.current = false;
       socket.emit('leave-document', documentId);
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);

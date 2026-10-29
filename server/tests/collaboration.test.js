@@ -6,7 +6,7 @@
 import * as Y from 'yjs';
 import { io as ioc } from 'socket.io-client';
 import { httpServer } from '../src/app.js';
-import { getRoomCount } from '../src/websocket/rooms.js';
+import { getRoom, getRoomCount } from '../src/websocket/rooms.js';
 import {
   MAX_YJS_UPDATE_BYTES,
   YJS_UPDATE_RATE_MAX,
@@ -84,12 +84,13 @@ function connectClient(token) {
 }
 
 /**
- * Join a document room and wait for the initial state.
+ * Join a document room and return the initial-state payload.
  * @param {import('socket.io-client').Socket} client
  * @param {string} docId
- * @returns {Promise<string>}
+ * @param {Uint8Array} [stateVector]
+ * @returns {Promise<{ docId: string, update: ArrayBuffer | Uint8Array, stateVector?: ArrayBuffer | Uint8Array }>}
  */
-function joinDocument(client, docId) {
+function joinDocumentPayload(client, docId, stateVector) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       cleanup();
@@ -102,9 +103,9 @@ function joinDocument(client, docId) {
       client.off('error', onError);
     }
 
-    function onInitialState({ docId: joinedDocId }) {
+    function onInitialState(payload) {
       cleanup();
-      resolve(joinedDocId);
+      resolve(payload);
     }
 
     function onError({ message }) {
@@ -114,8 +115,40 @@ function joinDocument(client, docId) {
 
     client.once('yjs-initial-state', onInitialState);
     client.once('error', onError);
-    client.emit('join-document', docId);
+    client.emit(
+      'join-document',
+      stateVector ? { docId, stateVector } : docId,
+    );
   });
+}
+
+/**
+ * Join a document room and wait for the initial state.
+ * @param {import('socket.io-client').Socket} client
+ * @param {string} docId
+ * @returns {Promise<string>}
+ */
+async function joinDocument(client, docId) {
+  const payload = await joinDocumentPayload(client, docId);
+  return payload.docId;
+}
+
+/**
+ * Poll until `check` returns a truthy value.
+ * @param {() => Promise<any> | any} check
+ * @param {{ timeoutMs?: number, intervalMs?: number }} [options]
+ * @returns {Promise<any>}
+ */
+async function waitFor(check, { timeoutMs = 5000, intervalMs = 100 } = {}) {
+  const startedAt = Date.now();
+
+  while (Date.now() - startedAt < timeoutMs) {
+    const result = await check();
+    if (result) return result;
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+
+  throw new Error('Timed out waiting for condition.');
 }
 
 /**
@@ -167,16 +200,44 @@ function expectNoEvent(client, event, timeoutMs = 400) {
 }
 
 /**
- * Build a valid Yjs update for the legacy Y.Text('content') type.
+ * Build a valid Yjs update for the TipTap Y.XmlFragment('content') type.
  * @param {string} text
  * @returns {Uint8Array}
  */
 function makeUpdate(text = 'hello') {
   const doc = new Y.Doc();
-  doc.getText('content').insert(0, text);
+  const fragment = doc.getXmlFragment('content');
+  const paragraph = new Y.XmlElement('paragraph');
+  const ytext = new Y.XmlText();
+  ytext.insert(0, text);
+  paragraph.insert(0, [ytext]);
+  fragment.insert(0, [paragraph]);
   const update = Y.encodeStateAsUpdate(doc);
   doc.destroy();
   return update;
+}
+
+/**
+ * Read the serialized XmlFragment from a Y.Doc for assertions.
+ * @param {Y.Doc} doc
+ * @returns {string}
+ */
+function fragmentJson(doc) {
+  return doc.getXmlFragment('content').toJSON();
+}
+
+/**
+ * Append a paragraph to a Y.Doc's XmlFragment.
+ * @param {Y.Doc} doc
+ * @param {string} text
+ */
+function appendParagraph(doc, text) {
+  const fragment = doc.getXmlFragment('content');
+  const paragraph = new Y.XmlElement('paragraph');
+  const ytext = new Y.XmlText();
+  ytext.insert(0, text);
+  paragraph.insert(0, [ytext]);
+  fragment.insert(fragment.toArray().length, [paragraph]);
 }
 
 describe('WebSocket Authentication', () => {
@@ -598,4 +659,278 @@ describe('WebSocket write authorization', () => {
       editorClient.disconnect();
     }
   }, 15000);
+});
+
+describe('WebSocket persistence and sync', () => {
+  it('persists canonical Yjs state and reloads it after room eviction', async () => {
+    const { user: owner, token } = await createTestUser({
+      email: 'ws-persist-owner@test.com',
+    });
+    const doc = await createTestDocument(owner.id, { content: 'legacy content' });
+    const client = await connectClient(token);
+
+    try {
+      const initial = await joinDocumentPayload(client, doc.id);
+      const local = new Y.Doc();
+      Y.applyUpdate(local, new Uint8Array(initial.update));
+      expect(fragmentJson(local)).toContain('legacy content');
+
+      client.emit('yjs-update', {
+        docId: doc.id,
+        update: makeUpdate('persisted edit'),
+      });
+
+      const savedPromise = waitForEvent(client, 'document-saved');
+      client.emit('document-save', { docId: doc.id });
+      await savedPromise;
+
+      const stored = await prisma.document.findUnique({
+        where: { id: doc.id },
+        select: { yjsState: true, content: true, contentFormat: true },
+      });
+      expect(stored.yjsState).not.toBeNull();
+      expect(stored.contentFormat).toBe('yjs-xml-fragment');
+      expect(stored.content).toContain('persisted edit');
+
+      // Disconnect, wait for the room to flush and be destroyed, then reload
+      // from the database as a restarted server would.
+      client.disconnect();
+      await waitFor(() => !getRoom(doc.id));
+
+      const reloadedClient = await connectClient(token);
+      try {
+        const reloaded = await joinDocumentPayload(reloadedClient, doc.id);
+        const reloadedLocal = new Y.Doc();
+        Y.applyUpdate(reloadedLocal, new Uint8Array(reloaded.update));
+        expect(fragmentJson(reloadedLocal)).toContain('persisted edit');
+      } finally {
+        reloadedClient.disconnect();
+      }
+    } finally {
+      client.disconnect();
+    }
+  }, 15000);
+
+  it('flushes pending updates when the last user disconnects', async () => {
+    const { user: owner, token } = await createTestUser({
+      email: 'ws-flush-owner@test.com',
+    });
+    const doc = await createTestDocument(owner.id);
+    const ownerClient = await connectClient(token);
+    const observerClient = await connectClient(token);
+
+    try {
+      await joinDocument(ownerClient, doc.id);
+      await joinDocument(observerClient, doc.id);
+
+      const relayPromise = waitForEvent(observerClient, 'yjs-update');
+      ownerClient.emit('yjs-update', {
+        docId: doc.id,
+        update: makeUpdate('flushed on disconnect'),
+      });
+      await relayPromise;
+
+      ownerClient.disconnect();
+      observerClient.disconnect();
+
+      const stored = await waitFor(async () => {
+        const row = await prisma.document.findUnique({
+          where: { id: doc.id },
+          select: { yjsState: true, content: true },
+        });
+        return row?.yjsState && row.content.includes('flushed on disconnect')
+          ? row
+          : null;
+      });
+
+      expect(stored.content).toContain('flushed on disconnect');
+    } finally {
+      ownerClient.disconnect();
+      observerClient.disconnect();
+    }
+  }, 15000);
+
+  it('exchanges state vectors on reconnect and uploads offline changes', async () => {
+    const { user: owner, token } = await createTestUser({
+      email: 'ws-reconnect-owner@test.com',
+    });
+    const doc = await createTestDocument(owner.id);
+    const clientA = await connectClient(token);
+    const clientB = await connectClient(token);
+    const localA = new Y.Doc();
+    const localB = new Y.Doc();
+
+    try {
+      const initialA = await joinDocumentPayload(clientA, doc.id);
+      Y.applyUpdate(localA, new Uint8Array(initialA.update));
+
+      const initialB = await joinDocumentPayload(clientB, doc.id);
+      Y.applyUpdate(localB, new Uint8Array(initialB.update));
+
+      // A edits while both are connected; B receives the relay.
+      appendParagraph(localA, 'online edit');
+      const onlineUpdate = Y.encodeStateAsUpdate(localA);
+      const relayToB = waitForEvent(clientB, 'yjs-update');
+      clientA.emit('yjs-update', { docId: doc.id, update: onlineUpdate });
+      const relayedOnline = await relayToB;
+      Y.applyUpdate(localB, new Uint8Array(relayedOnline.update), 'remote');
+
+      // B goes offline; A edits again.
+      clientB.disconnect();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      appendParagraph(localA, 'while offline');
+      clientA.emit('yjs-update', {
+        docId: doc.id,
+        update: Y.encodeStateAsUpdate(localA),
+      });
+
+      // B reconnects with its old state vector and receives only the missing
+      // server updates.
+      const clientB2 = await connectClient(token);
+      try {
+        const reconnect = await joinDocumentPayload(
+          clientB2,
+          doc.id,
+          Y.encodeStateVector(localB),
+        );
+        Y.applyUpdate(localB, new Uint8Array(reconnect.update), 'remote');
+        expect(fragmentJson(localB)).toContain('while offline');
+
+        // B now has an offline edit the server does not have. Upload exactly
+        // the missing state using the server's state vector.
+        appendParagraph(localB, 'offline edit');
+        const missingLocal = Y.encodeStateAsUpdate(
+          localB,
+          new Uint8Array(reconnect.stateVector),
+        );
+
+        const relayToA = waitForEvent(clientA, 'yjs-update');
+        clientB2.emit('yjs-update', { docId: doc.id, update: missingLocal });
+        const relayedOffline = await relayToA;
+        Y.applyUpdate(localA, new Uint8Array(relayedOffline.update), 'remote');
+
+        expect(fragmentJson(localA)).toContain('offline edit');
+
+        const savedPromise = waitForEvent(clientB2, 'document-saved');
+        clientB2.emit('document-save', { docId: doc.id });
+        await savedPromise;
+
+        const stored = await prisma.document.findUnique({
+          where: { id: doc.id },
+          select: { content: true },
+        });
+        expect(stored.content).toContain('offline edit');
+      } finally {
+        clientB2.disconnect();
+      }
+    } finally {
+      clientA.disconnect();
+      clientB.disconnect();
+    }
+  }, 20000);
+
+  it('throttles revision creation for rapid saves', async () => {
+    const { user: owner, token } = await createTestUser({
+      email: 'ws-revision-owner@test.com',
+    });
+    const doc = await createTestDocument(owner.id);
+    const client = await connectClient(token);
+
+    try {
+      await joinDocument(client, doc.id);
+      const room = getRoom(doc.id);
+      room.lastRevisionAt = 0;
+      room.lastRevisionContent = null;
+
+      client.emit('yjs-update', {
+        docId: doc.id,
+        update: makeUpdate('revision one'),
+      });
+      let savedPromise = waitForEvent(client, 'document-saved');
+      client.emit('document-save', { docId: doc.id });
+      await savedPromise;
+
+      let count = await prisma.documentRevision.count({
+        where: { documentId: doc.id },
+      });
+      expect(count).toBe(1);
+
+      client.emit('yjs-update', {
+        docId: doc.id,
+        update: makeUpdate('revision two'),
+      });
+      savedPromise = waitForEvent(client, 'document-saved');
+      client.emit('document-save', { docId: doc.id });
+      await savedPromise;
+
+      count = await prisma.documentRevision.count({
+        where: { documentId: doc.id },
+      });
+      expect(count).toBe(1);
+    } finally {
+      client.disconnect();
+    }
+  }, 15000);
+
+  it('converges concurrent edits from two clients', async () => {
+    const { user: owner } = await createTestUser({
+      email: 'ws-concurrent-owner@test.com',
+    });
+    const { user: editor, token: editorToken } = await createTestUser({
+      email: 'ws-concurrent-editor@test.com',
+    });
+    const doc = await createTestDocument(owner.id);
+    await addDocumentMember(doc.id, editor.id, 'EDITOR');
+
+    const ownerClient = await connectClient(editorToken);
+    const editorClient = await connectClient(editorToken);
+    const localA = new Y.Doc();
+    const localB = new Y.Doc();
+
+    try {
+      const initialA = await joinDocumentPayload(ownerClient, doc.id);
+      Y.applyUpdate(localA, new Uint8Array(initialA.update));
+
+      const initialB = await joinDocumentPayload(editorClient, doc.id);
+      Y.applyUpdate(localB, new Uint8Array(initialB.update));
+
+      appendParagraph(localA, 'A concurrent edit');
+      appendParagraph(localB, 'B concurrent edit');
+
+      const relayToB = waitForEvent(editorClient, 'yjs-update');
+      const relayToA = waitForEvent(ownerClient, 'yjs-update');
+
+      ownerClient.emit('yjs-update', {
+        docId: doc.id,
+        update: Y.encodeStateAsUpdate(localA),
+      });
+      editorClient.emit('yjs-update', {
+        docId: doc.id,
+        update: Y.encodeStateAsUpdate(localB),
+      });
+
+      const [relayedA, relayedB] = await Promise.all([relayToB, relayToA]);
+      Y.applyUpdate(localA, new Uint8Array(relayedB.update), 'remote');
+      Y.applyUpdate(localB, new Uint8Array(relayedA.update), 'remote');
+
+      expect(fragmentJson(localA)).toContain('A concurrent edit');
+      expect(fragmentJson(localA)).toContain('B concurrent edit');
+      expect(fragmentJson(localB)).toContain('A concurrent edit');
+      expect(fragmentJson(localB)).toContain('B concurrent edit');
+
+      const savedPromise = waitForEvent(ownerClient, 'document-saved');
+      ownerClient.emit('document-save', { docId: doc.id });
+      await savedPromise;
+
+      const stored = await prisma.document.findUnique({
+        where: { id: doc.id },
+        select: { content: true },
+      });
+      expect(stored.content).toContain('A concurrent edit');
+      expect(stored.content).toContain('B concurrent edit');
+    } finally {
+      ownerClient.disconnect();
+      editorClient.disconnect();
+    }
+  }, 20000);
 });

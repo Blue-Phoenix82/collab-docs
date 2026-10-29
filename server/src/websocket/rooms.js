@@ -9,7 +9,20 @@ import logger from '../config/logger.js';
 
 /**
  * @typedef {{ id: string, name: string, email: string, color: string }} UserInfo
- * @typedef {{ ydoc: Y.Doc, users: Map<string, UserInfo> }} Room
+ * @typedef {{
+ *   ydoc: Y.Doc,
+ *   users: Map<string, UserInfo>,
+ *   loaded: boolean,
+ *   loadPromise: Promise<Y.Doc> | null,
+ *   dirty: boolean,
+ *   updateVersion: number,
+ *   debounceTimer: NodeJS.Timeout | null,
+ *   maxWaitTimer: NodeJS.Timeout | null,
+ *   flushPromise: Promise<boolean> | null,
+ *   lastEditorId: string | null,
+ *   lastRevisionAt: number,
+ *   lastRevisionContent: string | null,
+ * }} Room
  */
 
 /** @type {Map<string, Room>} */
@@ -37,10 +50,40 @@ function nextColor() {
 export function getOrCreateRoom(docId) {
   if (!rooms.has(docId)) {
     const ydoc = new Y.Doc();
-    rooms.set(docId, { ydoc, users: new Map() });
+    rooms.set(docId, {
+      ydoc,
+      users: new Map(),
+      loaded: false,
+      loadPromise: null,
+      dirty: false,
+      updateVersion: 0,
+      debounceTimer: null,
+      maxWaitTimer: null,
+      flushPromise: null,
+      lastEditorId: null,
+      lastRevisionAt: 0,
+      lastRevisionContent: null,
+    });
     logger.info('Room created', { docId });
   }
   return rooms.get(docId);
+}
+
+/**
+ * Get an existing room without creating one.
+ * @param {string} docId
+ * @returns {Room | undefined}
+ */
+export function getRoom(docId) {
+  return rooms.get(docId);
+}
+
+/**
+ * List all active room IDs.
+ * @returns {string[]}
+ */
+export function getRoomIds() {
+  return [...rooms.keys()];
 }
 
 /**
@@ -59,21 +102,24 @@ export function addUserToRoom(docId, socketId, userInfo) {
 }
 
 /**
- * Remove a user from a room. Deletes room if empty.
+ * Remove a user from a room. Returns the number of remaining users.
+ * The caller is responsible for flushing and deleting an empty room; deleting
+ * it here would discard a pending save before it can be persisted.
  * @param {string} docId
  * @param {string} socketId
+ * @returns {number} remaining user count
  */
 export function removeUserFromRoom(docId, socketId) {
   const room = rooms.get(docId);
-  if (!room) return;
+  if (!room) return 0;
 
   room.users.delete(socketId);
 
-  if (room.users.size === 0) {
-    deleteRoom(docId);
-  } else {
+  if (room.users.size > 0) {
     logger.info('User left room', { docId, socketId, remaining: room.users.size });
   }
+
+  return room.users.size;
 }
 
 /**
@@ -83,6 +129,8 @@ export function removeUserFromRoom(docId, socketId) {
 export function deleteRoom(docId) {
   const room = rooms.get(docId);
   if (room) {
+    if (room.debounceTimer) clearTimeout(room.debounceTimer);
+    if (room.maxWaitTimer) clearTimeout(room.maxWaitTimer);
     room.ydoc.destroy();
     rooms.delete(docId);
     logger.info('Room deleted', { docId });

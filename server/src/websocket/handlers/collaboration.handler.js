@@ -3,7 +3,7 @@
  * Handles real-time Y.js document collaboration via Socket.IO.
  *
  * Events handled:
- *   join-document    — Join a document room, receive initial Y.js state
+ *   join-document    — Join a room, exchange Yjs state vectors, receive missing state
  *   leave-document   — Explicitly leave a document room
  *   yjs-update       — Binary Y.js update to apply and relay to room
  *   document-save    — Manual save trigger
@@ -13,28 +13,31 @@
  *   time is stored on the socket. `yjs-update` and `document-save` require that
  *   stored role to be OWNER or EDITOR. Write paths never create a room.
  *
- * Auto-save: Debounced 2000ms after last yjs-update.
+ * Persistence:
+ *   Updates mark the room dirty. Saves are debounced (2s) with a maximum wait
+ *   (10s). The last disconnect flushes before the room is destroyed.
  */
 
 import * as Y from 'yjs';
-import prisma from '../../config/database.js';
 import logger from '../../config/logger.js';
 import { hasRoleAtLeast, resolveDocumentAccess } from '../../services/document-access.service.js';
 import {
+  ensureRoomLoaded,
+  flushRoom,
+  markRoomDirty,
+} from '../../services/collaboration-persistence.service.js';
+import {
   addUserToRoom,
   removeUserFromRoom,
-  getRoomDoc,
   getRoomDocIfExists,
+  getRoomUserCount,
   getRoomUsers,
+  deleteRoom,
 } from '../rooms.js';
 
-/** @type {Map<string, NodeJS.Timeout>} docId → debounce timer */
-const saveTimers = new Map();
-
-const SAVE_DEBOUNCE_MS = 2000;
 const MAX_DOC_ID_LENGTH = 128;
 
-/** Maximum accepted Yjs update size. */
+/** Maximum accepted Yjs update or state-vector size. */
 export const MAX_YJS_UPDATE_BYTES = 1024 * 1024; // 1 MiB
 /** Sliding rate-limit window for yjs-update events. */
 export const YJS_UPDATE_RATE_WINDOW_MS = 5000;
@@ -141,108 +144,41 @@ function checkUpdateRate(socket) {
 }
 
 /**
- * Convert an incoming update to bytes, accepting the binary formats emitted by
- * Socket.IO as well as the legacy number-array format used by the web client.
+ * Convert an incoming binary payload to bytes. Accepts the binary formats
+ * emitted by Socket.IO and the legacy number-array format used by older web
+ * clients.
  *
- * @param {unknown} update
+ * @param {unknown} value
+ * @param {{ allowEmpty?: boolean }} [options]
  * @returns {{ bytes: Uint8Array } | { error: 'invalid' | 'too_large' }}
  */
-function normalizeUpdate(update) {
-  if (update instanceof Uint8Array) {
-    if (update.byteLength === 0) return { error: 'invalid' };
-    if (update.byteLength > MAX_YJS_UPDATE_BYTES) return { error: 'too_large' };
-    return { bytes: update };
+function normalizeBinary(value, { allowEmpty = false } = {}) {
+  if (value instanceof Uint8Array) {
+    if (value.byteLength === 0 && !allowEmpty) return { error: 'invalid' };
+    if (value.byteLength > MAX_YJS_UPDATE_BYTES) return { error: 'too_large' };
+    return { bytes: value };
   }
 
-  if (update instanceof ArrayBuffer) {
-    if (update.byteLength === 0) return { error: 'invalid' };
-    if (update.byteLength > MAX_YJS_UPDATE_BYTES) return { error: 'too_large' };
-    return { bytes: new Uint8Array(update) };
+  if (value instanceof ArrayBuffer) {
+    if (value.byteLength === 0 && !allowEmpty) return { error: 'invalid' };
+    if (value.byteLength > MAX_YJS_UPDATE_BYTES) return { error: 'too_large' };
+    return { bytes: new Uint8Array(value) };
   }
 
-  if (Array.isArray(update)) {
-    if (update.length === 0) return { error: 'invalid' };
-    if (update.length > MAX_YJS_UPDATE_BYTES) return { error: 'too_large' };
+  if (Array.isArray(value)) {
+    if (value.length === 0 && !allowEmpty) return { error: 'invalid' };
+    if (value.length > MAX_YJS_UPDATE_BYTES) return { error: 'too_large' };
 
-    for (const byte of update) {
+    for (const byte of value) {
       if (!Number.isInteger(byte) || byte < 0 || byte > 255) {
         return { error: 'invalid' };
       }
     }
 
-    return { bytes: Uint8Array.from(update) };
+    return { bytes: Uint8Array.from(value) };
   }
 
   return { error: 'invalid' };
-}
-
-/**
- * Cancel a pending debounced save.
- * @param {string} docId
- */
-function clearSaveTimer(docId) {
-  if (saveTimers.has(docId)) {
-    clearTimeout(saveTimers.get(docId));
-    saveTimers.delete(docId);
-  }
-}
-
-/**
- * Debounced save of Y.Doc text content to the database.
- * @param {string} docId
- * @param {string} userId  - User who triggered the save
- */
-function scheduleSave(docId, userId) {
-  clearSaveTimer(docId);
-
-  const timer = setTimeout(async () => {
-    saveTimers.delete(docId);
-    await persistDocument(docId, userId);
-  }, SAVE_DEBOUNCE_MS);
-
-  saveTimers.set(docId, timer);
-}
-
-/**
- * Persist the current Y.Doc content to the database.
- * Also creates a revision snapshot.
- *
- * Returns false without touching the database when the room no longer exists,
- * so a pending timer cannot recreate an empty room after the last user leaves.
- *
- * @param {string} docId
- * @param {string} userId
- * @returns {Promise<boolean>}
- */
-async function persistDocument(docId, userId) {
-  try {
-    const ydoc = getRoomDocIfExists(docId);
-    if (!ydoc) {
-      logger.debug('Skipped save for closed room', { docId });
-      return false;
-    }
-
-    // Extract plain text from the shared Y.Text type named 'content'.
-    // Phase 1b replaces this with canonical Y.Doc state persistence.
-    const yText = ydoc.getText('content');
-    const content = yText.toString();
-
-    await prisma.$transaction([
-      prisma.document.update({
-        where: { id: docId },
-        data: { content },
-      }),
-      prisma.documentRevision.create({
-        data: { documentId: docId, content, createdBy: userId },
-      }),
-    ]);
-
-    logger.info('Document auto-saved', { docId, userId, contentLength: content.length });
-    return true;
-  } catch (err) {
-    logger.error('Failed to auto-save document', { docId, error: err.message });
-    return false;
-  }
 }
 
 /**
@@ -254,11 +190,28 @@ export function registerCollaborationHandlers(socket, io) {
   const user = socket.data.user; // Set by auth middleware
 
   // ── join-document ──────────────────────────────────────────────────────────
-  socket.on('join-document', async (docId) => {
+  socket.on('join-document', async (payload) => {
     try {
+      const isObjectPayload = payload && typeof payload === 'object';
+      const docId = isObjectPayload ? payload.docId : payload;
+
       if (!isValidDocId(docId)) {
         emitError(socket, 'INVALID_DOCUMENT_ID', 'Invalid document ID.');
         return;
+      }
+
+      let clientStateVector = null;
+      if (
+        isObjectPayload &&
+        payload.stateVector !== null &&
+        payload.stateVector !== undefined
+      ) {
+        const normalized = normalizeBinary(payload.stateVector, { allowEmpty: true });
+        if ('error' in normalized) {
+          emitError(socket, 'INVALID_STATE_VECTOR', 'Invalid state vector payload.');
+          return;
+        }
+        clientStateVector = normalized.bytes;
       }
 
       // Verify access and resolve the role once, using the same resolver as REST.
@@ -267,7 +220,7 @@ export function registerCollaborationHandlers(socket, io) {
       if (!access || !access.role) {
         // If this socket previously joined, revoke that access immediately.
         if (socket.data.rooms?.has(docId)) {
-          _leaveRoom(socket, io, docId, user);
+          await _leaveRoom(socket, io, docId, user);
         }
 
         emitError(socket, 'ACCESS_DENIED', 'Access denied to this document.');
@@ -275,6 +228,24 @@ export function registerCollaborationHandlers(socket, io) {
           userId: user.id,
           docId,
         });
+        return;
+      }
+
+      // Load canonical state (or seed legacy content) before exposing the room.
+      const ydoc = await ensureRoomLoaded(docId);
+
+      let initialUpdate;
+      try {
+        initialUpdate = clientStateVector
+          ? Y.encodeStateAsUpdate(ydoc, clientStateVector)
+          : Y.encodeStateAsUpdate(ydoc);
+      } catch (err) {
+        logger.warn('Invalid Yjs state vector on join', {
+          userId: user.id,
+          docId,
+          error: err.message,
+        });
+        emitError(socket, 'INVALID_STATE_VECTOR', 'Invalid state vector payload.');
         return;
       }
 
@@ -294,10 +265,13 @@ export function registerCollaborationHandlers(socket, io) {
       if (!socket.data.documentRoles) socket.data.documentRoles = new Map();
       socket.data.documentRoles.set(docId, access.role);
 
-      // Send initial Y.Doc state to the joining client
-      const ydoc = getRoomDoc(docId);
-      const stateVector = Y.encodeStateAsUpdate(ydoc);
-      socket.emit('yjs-initial-state', { docId, update: stateVector });
+      // Send the diff the client is missing plus the server state vector, so the
+      // client can upload any local/offline state in its own sync step.
+      socket.emit('yjs-initial-state', {
+        docId,
+        update: initialUpdate,
+        stateVector: Y.encodeStateVector(ydoc),
+      });
 
       // Broadcast updated presence to room
       const roomUsers = getRoomUsers(docId);
@@ -310,7 +284,7 @@ export function registerCollaborationHandlers(socket, io) {
         socketId: socket.id,
       });
     } catch (err) {
-      logger.error('Error handling join-document', { error: err.message, userId: user.id, docId });
+      logger.error('Error handling join-document', { error: err.message, userId: user.id });
       emitError(socket, 'JOIN_FAILED', 'Failed to join document.');
     }
   });
@@ -318,7 +292,13 @@ export function registerCollaborationHandlers(socket, io) {
   // ── leave-document ─────────────────────────────────────────────────────────
   socket.on('leave-document', (docId) => {
     if (!isValidDocId(docId)) return;
-    _leaveRoom(socket, io, docId, user);
+    _leaveRoom(socket, io, docId, user).catch((err) => {
+      logger.error('Error leaving document room', {
+        error: err.message,
+        userId: user.id,
+        docId,
+      });
+    });
   });
 
   // ── yjs-update ─────────────────────────────────────────────────────────────
@@ -331,7 +311,7 @@ export function registerCollaborationHandlers(socket, io) {
 
       if (!checkUpdateRate(socket)) return;
 
-      const normalized = normalizeUpdate(update);
+      const normalized = normalizeBinary(update);
       if ('error' in normalized) {
         if (normalized.error === 'too_large') {
           emitError(
@@ -358,8 +338,8 @@ export function registerCollaborationHandlers(socket, io) {
       // Relay update to all OTHER clients in the room
       socket.to(docId).emit('yjs-update', { docId, update: normalized.bytes });
 
-      // Schedule debounced auto-save
-      scheduleSave(docId, user.id);
+      // Mark dirty and schedule debounced + maximum-wait persistence.
+      markRoomDirty(docId, user.id);
     } catch (err) {
       logger.error('Error applying yjs-update', { error: err.message, docId, userId: user.id });
       emitError(socket, 'INVALID_UPDATE', 'Invalid document update payload.');
@@ -373,10 +353,7 @@ export function registerCollaborationHandlers(socket, io) {
       const role = authorizeWrite(socket, docId, 'save');
       if (!role) return;
 
-      // Cancel any pending debounce and save immediately
-      clearSaveTimer(docId);
-
-      const saved = await persistDocument(docId, user.id);
+      const saved = await flushRoom(docId, user.id);
       if (!saved) {
         emitError(socket, 'SAVE_FAILED', 'Failed to save document.');
         return;
@@ -384,17 +361,17 @@ export function registerCollaborationHandlers(socket, io) {
 
       socket.emit('document-saved', { docId, savedAt: new Date().toISOString() });
     } catch (err) {
-      logger.error('Error handling document-save', { error: err.message, docId, userId: user.id });
+      logger.error('Error handling document-save', { error: err.message, userId: user.id });
       emitError(socket, 'SAVE_FAILED', 'Failed to save document.');
     }
   });
 
   // ── disconnect ─────────────────────────────────────────────────────────────
-  socket.on('disconnect', () => {
+  socket.on('disconnect', async () => {
     const rooms = socket.data.rooms;
     if (rooms) {
       for (const docId of [...rooms]) {
-        _leaveRoom(socket, io, docId, user);
+        await _leaveRoom(socket, io, docId, user);
       }
     }
     logger.info('Socket disconnected', { socketId: socket.id, userId: user.id });
@@ -402,16 +379,33 @@ export function registerCollaborationHandlers(socket, io) {
 }
 
 /**
- * Helper: remove a user from a room and broadcast updated presence.
+ * Remove a user from a room and broadcast updated presence. When the last user
+ * leaves, flush pending state before destroying the room.
+ *
+ * @param {import('socket.io').Socket} socket
+ * @param {import('socket.io').Server} io
+ * @param {string} docId
+ * @param {{ id: string }} user
  */
-function _leaveRoom(socket, io, docId, user) {
+async function _leaveRoom(socket, io, docId, user) {
   socket.leave(docId);
   socket.data.documentRoles?.delete(docId);
-  removeUserFromRoom(docId, socket.id);
+  const remaining = removeUserFromRoom(docId, socket.id);
   if (socket.data.rooms) socket.data.rooms.delete(docId);
 
   const roomUsers = getRoomUsers(docId);
   io.to(docId).emit('presence-update', { docId, users: roomUsers });
 
   logger.info('User left document room', { userId: user.id, docId, socketId: socket.id });
+
+  if (remaining === 0) {
+    const saved = await flushRoom(docId, user.id);
+
+    // A new user may have joined while the flush was in flight.
+    if (saved && getRoomUserCount(docId) === 0) {
+      deleteRoom(docId);
+    } else if (!saved) {
+      logger.error('Keeping empty room because final save failed', { docId });
+    }
+  }
 }

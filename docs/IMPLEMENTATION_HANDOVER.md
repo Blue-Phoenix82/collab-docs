@@ -2,7 +2,7 @@
 
 Date: 2026-10-29
 Repository: `C:\MultiUser Doc SYS`
-Status: Phase 0 complete (commit `024fff1`); Phase 1a implementation complete; integration tests written but not yet executed because no test database is available.
+Status: Phase 0 complete (commit `024fff1`); Phase 1a complete (commit `a11ed80`); Phase 1b/1c implementation complete. Integration tests are written but not yet executed because no test database is available.
 
 ## Bottom line
 
@@ -477,4 +477,56 @@ Next session:
 - S2: canonical Yjs persistence and sync.
 - First task: add `Document.yjsState` and `Document.contentFormat` to the Prisma schema, create a migration, load/seed room state on join, and switch TipTap/server content to `Y.XmlFragment('content')`.
 - Read: `server/prisma/schema.prisma`, `server/src/websocket/handlers/collaboration.handler.js`, `server/src/websocket/rooms.js`, `client/src/hooks/useCollaboration.ts`, `server/src/services/revision.service.js`.
+
+### Session log — S2 — 2026-10-29
+
+Status: implementation complete; integration tests written but not executed because no test database is available.
+
+Changed files:
+
+- `server/prisma/schema.prisma` — added `Document.yjsState` (`Bytes?`) and `Document.contentFormat` (default `"legacy"`).
+- `server/prisma/migrations/20261029200000_init/migration.sql` — initial baseline migration generated from the full schema, including the new Yjs columns. `migration_lock.toml` added.
+- `server/src/services/collaboration-persistence.service.js` — new canonical persistence layer: legacy-content seeding, `Y.XmlFragment` text snapshots, debounced 2s saves with a 10s maximum wait, flush/retry handling, revision throttling (30s), and shutdown flush.
+- `server/src/websocket/handlers/collaboration.handler.js` — loads/seeds the room before joining, sends a state-vector diff plus the server state vector, accepts client state vectors, marks rooms dirty after updates, flushes on explicit save, and flushes before deleting an empty room.
+- `server/src/websocket/rooms.js` — rooms now carry load/dirty/save/revision state; `removeUserFromRoom()` no longer deletes a room before its save can flush; added `getRoom()` and `getRoomIds()`.
+- `server/src/server.js` — flushes all active collaboration rooms during graceful shutdown.
+- `client/src/hooks/useCollaboration.ts` — sends its state vector on join/reconnect, applies initial and incremental updates with the `remote` origin, uploads missing local state using the server state vector, avoids emitting while disconnected/unjoined, and sends binary Yjs updates instead of number arrays.
+- `server/tests/collaboration.test.js` — switched test updates to `Y.XmlFragment`, and added persistence/reload, disconnect-flush, reconnect/state-vector, concurrent-edit, and revision-throttle tests.
+- `docs/IMPLEMENTATION_HANDOVER.md` — this session log and status updates.
+
+Commands run:
+
+- `npm run lint` (root) → pass.
+- `npm run type-check` (root) → pass.
+- `prisma validate` → pass.
+- `prisma generate` → pass.
+- Imported `server/src/app.js` and checked `httpServer.listening` → `false`.
+- WebSocket authorization harness → pass, 31 assertions.
+- Persistence harness (mocked Prisma, real Yjs/rooms/handler) → pass, 11 assertions covering legacy seeding, `yjsState` persistence, derived content, eviction/reload, state-vector diff, disconnect flush, and empty-room deletion.
+- `npm test --workspace=server` → not run against a real database; `TEST_DATABASE_URL` is unset and PostgreSQL/Docker are unavailable.
+
+Tests added:
+
+- Canonical Yjs state and derived content survive room eviction and reload.
+- Pending edits are flushed when the last user disconnects.
+- Reconnect exchanges state vectors in both directions and uploads offline edits.
+- Concurrent edits from two clients converge in both clients and the stored snapshot.
+- Rapid saves create only one revision within the throttle window.
+
+Known issues / remaining risks:
+
+- The integration suite has still not run against PostgreSQL. Run it before treating Phase 1b as fully verified.
+- The committed migration is a full initial baseline. An existing development database that was created with `prisma db push` must be baselined with `prisma migrate resolve --applied 20261029200000_init` (after confirming its schema matches), or recreated; do not run destructive commands without approval.
+- `Document.content` is now a derived plain-text snapshot, not sanitized HTML. Revision rendering/sanitization remains Phase 3.
+- The REST `PATCH /documents/:id` path can still overwrite the derived `content` snapshot while `yjsState` remains canonical. Remove the duplicate REST autosave in Phase 2.
+- The authorized role is cached at join time; revocation of an already-connected socket remains open.
+- `cursor-update` and `awareness-update` still lack join/role checks.
+- `document-save` is not rate-limited.
+- The browser sync flow is type-checked but not runtime-tested; Playwright coverage remains Phase 5.
+
+Next session:
+
+- S3: client integration correctness (Phase 2).
+- First task: align document/sharing/revision service response handling, use `document.userRole`, enforce read-only TipTap mode for viewers, fix sharing/revision contracts, and remove the duplicate REST autosave.
+- Read: `client/src/services/document.service.ts`, `sharing.service.ts`, `revision.service.ts`, `client/src/pages/DocumentPage.tsx`, `client/src/components/Editor/CollaborativeEditor.tsx`, `client/src/hooks/useCollaboration.ts`, `server/src/controllers/**`, `server/src/services/document.service.js`, `server/src/services/sharing.service.js`.
 

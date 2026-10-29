@@ -9,6 +9,7 @@ import { httpServer } from './app.js';
 import config from './config/env.js';
 import logger from './config/logger.js';
 import prisma from './config/database.js';
+import { flushAllRooms } from './services/collaboration-persistence.service.js';
 
 const PORT = config.port;
 
@@ -22,6 +23,13 @@ httpServer.listen(PORT, () => {
 
 async function gracefulShutdown(signal) {
   logger.info(`Received ${signal}. Starting graceful shutdown...`);
+
+  try {
+    const flushed = await flushAllRooms();
+    logger.info('Collaboration rooms flushed.', { success: flushed });
+  } catch (err) {
+    logger.error('Error flushing collaboration rooms', { error: err.message });
+  }
 
   httpServer.close(async () => {
     logger.info('HTTP server closed.');
