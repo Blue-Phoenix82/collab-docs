@@ -1,0 +1,222 @@
+/**
+ * useCollaboration.ts
+ *
+ * Sets up Y.js collaborative editing over Socket.IO.
+ * The approach:
+ *   1. Create a Y.Doc
+ *   2. Connect to Socket.IO (via socket.service)
+ *   3. Join the document room → receive full yjs-initial-state
+ *   4. Apply incoming yjs-update events to local Y.Doc
+ *   5. Observe local Y.Doc changes → emit yjs-update to server (which relays to peers)
+ *   6. Track presence via presence-update events
+ *   7. Wire Y.Doc into TipTap via @tiptap/extension-collaboration
+ *
+ * This avoids the y-websocket/y-socket.io dependency entirely and implements
+ * the sync protocol directly over Socket.IO, matching the backend exactly.
+ */
+
+import { useEffect, useRef, useState, useCallback } from 'react';
+import * as Y from 'yjs';
+import { useEditor, Editor } from '@tiptap/react';
+import StarterKit from '@tiptap/starter-kit';
+import Collaboration from '@tiptap/extension-collaboration';
+import CollaborationCursor from '@tiptap/extension-collaboration-cursor';
+import Underline from '@tiptap/extension-underline';
+import Link from '@tiptap/extension-link';
+import Placeholder from '@tiptap/extension-placeholder';
+import { useAuth } from '@/hooks/useAuth';
+import { useAuthStore } from '@/store/authStore';
+import { getUserColor } from '@/utils/colors';
+import { SaveStatus } from '@/types';
+import { connectSocket, getSocket } from '@/services/socket.service';
+
+interface ConnectedUser {
+  id: string;
+  name: string;
+  color: string;
+}
+
+interface UseCollaborationReturn {
+  editor: Editor | null;
+  isConnected: boolean;
+  connectedUsers: ConnectedUser[];
+  saveStatus: SaveStatus;
+  setSaveStatus: (status: SaveStatus) => void;
+  manualSave: () => void;
+}
+
+export function useCollaboration(documentId: string): UseCollaborationReturn {
+  const { user } = useAuth();
+  const accessToken = useAuthStore((s) => s.accessToken);
+
+  const ydocRef = useRef<Y.Doc | null>(null);
+  const [ydocReady, setYdocReady] = useState(false);
+
+  const [isConnected, setIsConnected] = useState(false);
+  const [connectedUsers, setConnectedUsers] = useState<ConnectedUser[]>([]);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
+
+  // ─── Initialize Y.Doc + Socket.IO sync ─────────────────────────────────────
+  useEffect(() => {
+    if (!documentId || !user || !accessToken) return;
+
+    // 1. Create Y.Doc
+    const ydoc = new Y.Doc();
+    ydocRef.current = ydoc;
+
+    // 2. Connect Socket.IO
+    const socket = connectSocket(accessToken);
+
+    // 3. Socket connection state
+    function onConnect() {
+      setIsConnected(true);
+      setSaveStatus('saved');
+      // Join the document room
+      socket.emit('join-document', documentId);
+    }
+
+    function onDisconnect() {
+      setIsConnected(false);
+      setSaveStatus('offline');
+    }
+
+    // 4. Receive full initial Y.Doc state on join
+    function onInitialState({ update }: { docId: string; update: ArrayBuffer | Uint8Array }) {
+      Y.applyUpdate(ydoc, new Uint8Array(update));
+      setYdocReady(true);
+    }
+
+    // 5. Receive incremental updates from peers (relayed by server)
+    function onYjsUpdate({ update }: { docId: string; update: ArrayBuffer | Uint8Array }) {
+      Y.applyUpdate(ydoc, new Uint8Array(update));
+    }
+
+    // 6. Presence updates
+    function onPresenceUpdate({ users }: { docId: string; users: ConnectedUser[] }) {
+      setConnectedUsers(users);
+    }
+
+    // 7. Save confirmation
+    function onDocumentSaved() {
+      setSaveStatus('saved');
+    }
+
+    function onError({ message }: { message: string }) {
+      console.warn('[Collaboration] Server error:', message);
+    }
+
+    socket.on('connect', onConnect);
+    socket.on('disconnect', onDisconnect);
+    socket.on('yjs-initial-state', onInitialState);
+    socket.on('yjs-update', onYjsUpdate);
+    socket.on('presence-update', onPresenceUpdate);
+    socket.on('document-saved', onDocumentSaved);
+    socket.on('error', onError);
+
+    // If already connected, join immediately
+    if (socket.connected) {
+      onConnect();
+    }
+
+    // 8. Observe local Y.Doc changes → emit to server
+    function onYDocUpdate(update: Uint8Array, origin: unknown) {
+      // Don't re-emit updates that came FROM the server (origin = 'remote')
+      if (origin === 'remote') return;
+      socket.emit('yjs-update', { docId: documentId, update: Array.from(update) });
+      setSaveStatus('saving');
+    }
+
+    ydoc.on('update', onYDocUpdate);
+
+    return () => {
+      socket.emit('leave-document', documentId);
+      socket.off('connect', onConnect);
+      socket.off('disconnect', onDisconnect);
+      socket.off('yjs-initial-state', onInitialState);
+      socket.off('yjs-update', onYjsUpdate);
+      socket.off('presence-update', onPresenceUpdate);
+      socket.off('document-saved', onDocumentSaved);
+      socket.off('error', onError);
+      ydoc.off('update', onYDocUpdate);
+      ydoc.destroy();
+      ydocRef.current = null;
+      setYdocReady(false);
+      setIsConnected(false);
+      setConnectedUsers([]);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [documentId, user?.id, accessToken]);
+
+  // ─── TipTap editor (initialized once Y.Doc is ready) ───────────────────────
+  const editor = useEditor(
+    {
+      extensions: [
+        StarterKit.configure({
+          // Disable built-in history — Y.js handles undo/redo (UndoManager)
+          history: false,
+        }),
+        Underline,
+        Link.configure({
+          openOnClick: false,
+          HTMLAttributes: { rel: 'noopener noreferrer', target: '_blank' },
+        }),
+        Placeholder.configure({
+          placeholder: 'Start writing…',
+        }),
+        // Y.js collaboration extensions (only when ydoc is ready)
+        ...(ydocRef.current
+          ? [
+              Collaboration.configure({ document: ydocRef.current, field: 'content' }),
+              CollaborationCursor.configure({
+                // Provider-like object that implements awareness interface
+                provider: {
+                  awareness: {
+                    getStates: () => new Map(),
+                    on: () => {},
+                    off: () => {},
+                    setLocalStateField: () => {},
+                    localClientID: 0,
+                  },
+                },
+                user: user
+                  ? { name: user.name, color: getUserColor(user.name) }
+                  : { name: 'Anonymous', color: '#6366f1' },
+              }),
+            ]
+          : []),
+      ],
+      editorProps: {
+        attributes: {
+          class:
+            'prose prose-sm sm:prose lg:prose-lg xl:prose-xl mx-auto focus:outline-none min-h-[500px] px-4 py-4',
+        },
+      },
+      onUpdate: () => {
+        setSaveStatus('saving');
+      },
+    },
+    // Re-create editor once Y.Doc initializes (ydocReady changes true→false would unmount)
+    [ydocReady]
+  );
+
+  const memoSetSaveStatus = useCallback((status: SaveStatus) => {
+    setSaveStatus(status);
+  }, []);
+
+  const manualSave = useCallback(() => {
+    const socket = getSocket();
+    if (socket?.connected) {
+      socket.emit('document-save', { docId: documentId });
+      setSaveStatus('saving');
+    }
+  }, [documentId]);
+
+  return {
+    editor,
+    isConnected,
+    connectedUsers,
+    saveStatus,
+    setSaveStatus: memoSetSaveStatus,
+    manualSave,
+  };
+}

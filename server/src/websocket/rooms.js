@@ -1,0 +1,127 @@
+/**
+ * src/websocket/rooms.js
+ * Y.Doc room management for real-time collaboration.
+ * Maintains a Map of docId → { ydoc, users: Map<socketId, userInfo> }
+ */
+
+import * as Y from 'yjs';
+import logger from '../config/logger.js';
+
+/**
+ * @typedef {{ id: string, name: string, email: string, color: string }} UserInfo
+ * @typedef {{ ydoc: Y.Doc, users: Map<string, UserInfo> }} Room
+ */
+
+/** @type {Map<string, Room>} */
+const rooms = new Map();
+
+// Predefined colors for user presence indicators
+const PRESENCE_COLORS = [
+  '#FF6B6B', '#4ECDC4', '#45B7D1', '#96CEB4', '#FFEAA7',
+  '#DDA0DD', '#98D8C8', '#F7DC6F', '#BB8FCE', '#85C1E9',
+];
+
+let colorIndex = 0;
+
+function nextColor() {
+  const color = PRESENCE_COLORS[colorIndex % PRESENCE_COLORS.length];
+  colorIndex++;
+  return color;
+}
+
+/**
+ * Get or create a room for a given document ID.
+ * @param {string} docId
+ * @returns {Room}
+ */
+export function getOrCreateRoom(docId) {
+  if (!rooms.has(docId)) {
+    const ydoc = new Y.Doc();
+    rooms.set(docId, { ydoc, users: new Map() });
+    logger.info('Room created', { docId });
+  }
+  return rooms.get(docId);
+}
+
+/**
+ * Add a user to a room.
+ * @param {string} docId
+ * @param {string} socketId
+ * @param {{ id: string, name: string, email: string }} userInfo
+ * @returns {UserInfo} User info with assigned color
+ */
+export function addUserToRoom(docId, socketId, userInfo) {
+  const room = getOrCreateRoom(docId);
+  const userWithColor = { ...userInfo, color: nextColor() };
+  room.users.set(socketId, userWithColor);
+  logger.info('User joined room', { docId, socketId, userId: userInfo.id });
+  return userWithColor;
+}
+
+/**
+ * Remove a user from a room. Deletes room if empty.
+ * @param {string} docId
+ * @param {string} socketId
+ */
+export function removeUserFromRoom(docId, socketId) {
+  const room = rooms.get(docId);
+  if (!room) return;
+
+  room.users.delete(socketId);
+
+  if (room.users.size === 0) {
+    deleteRoom(docId);
+  } else {
+    logger.info('User left room', { docId, socketId, remaining: room.users.size });
+  }
+}
+
+/**
+ * Destroy a room and its Y.Doc.
+ * @param {string} docId
+ */
+export function deleteRoom(docId) {
+  const room = rooms.get(docId);
+  if (room) {
+    room.ydoc.destroy();
+    rooms.delete(docId);
+    logger.info('Room deleted', { docId });
+  }
+}
+
+/**
+ * Get the number of connected users in a room.
+ * @param {string} docId
+ * @returns {number}
+ */
+export function getRoomUserCount(docId) {
+  return rooms.get(docId)?.users.size ?? 0;
+}
+
+/**
+ * Get all user info objects in a room.
+ * @param {string} docId
+ * @returns {UserInfo[]}
+ */
+export function getRoomUsers(docId) {
+  const room = rooms.get(docId);
+  if (!room) return [];
+  return Array.from(room.users.values());
+}
+
+/**
+ * Get the Y.Doc for a room (creates room if not exists).
+ * @param {string} docId
+ * @returns {Y.Doc}
+ */
+export function getRoomDoc(docId) {
+  return getOrCreateRoom(docId).ydoc;
+}
+
+/**
+ * Get total number of active rooms.
+ * @returns {number}
+ */
+export function getRoomCount() {
+  return rooms.size;
+}

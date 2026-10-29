@@ -1,0 +1,428 @@
+# Collaborative Docs — Implementation Handover
+
+Date: 2026-10-29
+Repository: `C:\MultiUser Doc SYS`
+Status: audit complete; no application code changed.
+
+## Bottom line
+
+Do **not** run the entire project in one session, and do **not** split it into many parallel sessions either.
+
+A single session will exhaust its context before the project is finished. Many parallel sessions will create merge conflicts and API-contract drift. The right model is **sequential phase sessions with a written handover between each phase**:
+
+- One session owns one phase.
+- At the end of the phase, it updates this handover with changed files, commands run, test results, remaining risks, and the exact next task.
+- The next session starts fresh, reads only this handover and the files relevant to its phase, and continues.
+
+This keeps context small while preserving ownership and safety.
+
+The repository is small, but the critical defects cross layers:
+
+- WebSocket authorization, Yjs persistence, Prisma schema, and the editor all touch the same document lifecycle.
+- API response shapes are mismatched between server controllers and client services.
+- The test suite currently risks wiping the development database.
+- There is no Git repository, so worktrees and safe merges are unavailable.
+
+Parallel sessions are reasonable only after Phase 0 is complete, Git is initialized, and the server/client contract is frozen. A fallback split is included at the end.
+
+## Token-aware session strategy
+
+Use one fresh session per phase:
+
+| Session | Scope | Typical size |
+|---|---|---|
+| S0 | Safety rails, Git baseline, test isolation | Small |
+| S1 | WebSocket authorization | Small |
+| S2 | Canonical Yjs persistence and sync | Large |
+| S3 | Client API contracts, roles, CORS | Medium |
+| S4 | Revision restore and XSS protection | Medium |
+| S5 | Migrations, secrets, Docker, CI | Medium |
+| S6 | End-to-end tests and UX polish | Medium |
+
+Rules for each session:
+
+1. Read this handover first, not the entire audit.
+2. Read only the files relevant to the phase.
+3. Do not re-audit the whole repository.
+4. Run focused tests first; run the full suite only at the end of the phase.
+5. Stop after the phase acceptance criteria are met.
+6. Append a `Session log` entry below before ending.
+7. Do not start the next phase in the same session unless there is ample context left.
+
+If a phase is still too large, split it at a named checkpoint, not at an arbitrary point. For example, split Phase 1 into:
+
+- `1a`: WebSocket authorization and tests.
+- `1b`: Yjs load/seed/state-vector sync.
+- `1c`: Persistence, flush, and revision throttling.
+
+---
+
+## Preconditions before implementation
+
+1. Switch out of Plan mode into an agent that can modify files.
+2. Initialize Git and make a baseline commit before changing code.
+3. Create an isolated PostgreSQL test database.
+4. Add a mandatory `TEST_DATABASE_URL` guard so tests cannot target the development database.
+5. Do not run `prisma migrate reset`, `db:reset`, or the current test suite against the development database.
+
+---
+
+## Recommended execution plan
+
+### Phase 0 — Safety rails
+
+**Goal:** make changes reversible and tests safe.
+
+Tasks:
+
+- Initialize Git; commit the current state as a baseline.
+- Refactor `server/src/app.js` so importing the app does not call `listen`.
+- Add a separate server entry point for `listen`.
+- Fix Jest environment loading order and Prisma client sharing.
+- Require `TEST_DATABASE_URL`; refuse to run tests if it is missing or equals `DATABASE_URL`.
+- Remove duplicate destructive cleanup from individual test files.
+- Add client ESLint configuration and a real `type-check` script.
+- Fix existing server lint errors.
+- Add a root `verify` script that runs type-check, lint, and tests in the correct order.
+
+**Acceptance:**
+
+- Importing `app.js` in a test does not open a port.
+- Tests use only the test database.
+- `npm run lint` passes in both workspaces.
+- `npm run type-check` exists and passes.
+- Git has a clean baseline commit.
+
+### Phase 1 — Server collaboration security and persistence
+
+**Goal:** make the collaborative path secure and durable.
+
+Tasks:
+
+1. Add one server-side document-role resolver reused by REST and WebSocket code.
+2. On `join-document`, store the authorized role on the socket.
+3. Require a successful prior join before accepting `yjs-update` or `document-save`.
+4. Require `OWNER` or `EDITOR` for both write events.
+5. Reject malformed `docId`, malformed update payloads, oversized payloads, and excessive update rates.
+6. Never create a room for an unauthorized document.
+7. Remove token acceptance from the Socket.IO query string.
+8. Add canonical persistence:
+   - `Document.yjsState` binary state.
+   - `Document.contentFormat` marker.
+   - Keep a derived snapshot in `Document.content` for search, revisions, and non-collaborative reads.
+9. On room creation, load `yjsState`; if absent, seed from legacy `content`.
+10. Use `Y.XmlFragment` for TipTap, not `Y.Text`.
+11. Implement state-vector exchange on join and reconnect.
+12. Apply remote updates with an explicit `remote` origin.
+13. Persist with debounce plus maximum wait.
+14. Flush on last disconnect and graceful shutdown.
+15. Do not destroy a room before its pending save is flushed.
+16. Throttle revision creation; do not create a revision every two seconds.
+
+**Acceptance:**
+
+- Viewer and unauthorized socket writes are rejected.
+- Editor and owner writes are accepted.
+- Content survives a server restart.
+- Content survives the last user disconnecting.
+- Reloading the browser restores the document.
+- Concurrent edits converge without silent loss.
+- Reconnect uploads local state that the server does not have.
+
+### Phase 2 — Client integration correctness
+
+**Goal:** make the existing UI actually use the backend correctly.
+
+Tasks:
+
+- Align `documentService`, `sharingService`, and `revisionService` response handling with the server.
+- Use `document.userRole` for permissions.
+- Set TipTap `editable: false` for viewers.
+- Hide rename/share/delete actions that the current role cannot use.
+- Fix sharing endpoints and member-ID semantics.
+- Fix revision list/detail shapes and field names.
+- Fix the Vite/CORS port mismatch.
+- Remove or redesign the duplicate REST autosave path.
+- Refresh socket authentication when the access token changes.
+- Add retry and clear error states for failed saves.
+- Add reconnect handling that re-sends local state.
+
+**Acceptance:**
+
+- Dashboard lists documents.
+- New document creation navigates to a valid document ID.
+- Editor role can edit; viewer role is read-only.
+- Sharing UI loads, adds, updates, and removes members.
+- Revision history loads.
+- REST and WebSocket connections work in development.
+
+### Phase 3 — Revision history and restore
+
+Tasks:
+
+- Add revision version numbers and title snapshots.
+- Record reliable author attribution.
+- Throttle revisions.
+- Add authorized restore endpoint.
+- Restore through a Yjs transaction so all clients converge.
+- Sanitize stored content server-side.
+- Replace raw `dangerouslySetInnerHTML` with a safe renderer.
+- Add tests for creation, listing, preview, restore, and permission denial.
+
+**Acceptance:**
+
+- Authorized users can inspect and restore revisions.
+- Restore updates the live collaborative document.
+- Malicious HTML cannot execute.
+- Unauthorized users cannot read or restore revisions.
+
+### Phase 4 — Security and operations hardening
+
+Tasks:
+
+- Reject placeholder secrets in production.
+- Hash refresh tokens at rest.
+- Add CSRF protection for cookie-based endpoints.
+- Tune rate limits for autosave.
+- Add socket payload and rate limits.
+- Generate and commit the initial Prisma migration.
+- Run `prisma migrate deploy` during deployment.
+- Fix Docker build-time environment handling and production CORS.
+- Add health/readiness checks.
+- Add CI.
+
+**Acceptance:**
+
+- Fresh deployment creates the schema.
+- Production configuration fails fast on weak secrets.
+- Autosave does not trigger 429 responses during normal use.
+- Docker deployment works from a clean host.
+
+### Phase 5 — End-to-end quality
+
+Tasks:
+
+- Playwright tests for login, dashboard, editing, sharing, revisions, reconnect.
+- Loading, saving, error, and offline UX polish.
+- Responsive and accessibility review.
+
+---
+
+## Verification commands
+
+Run from the repository root unless noted.
+
+```bash
+# Client type check
+cd client
+node ..\node_modules\typescript\bin\tsc --noEmit -p tsconfig.json
+
+# Lint
+npm run lint --workspace=server
+npm run lint --workspace=client
+
+# Prisma schema
+cd server
+node ..\node_modules\prisma\build\index.js validate
+
+# Tests — only after TEST_DATABASE_URL is configured
+npm test --workspace=server
+```
+
+Do not claim a command passed unless it was actually executed.
+
+---
+
+## Sequential session prompts
+
+Use one fresh session per phase. Do not start a new phase in the same session unless the previous phase is committed and there is substantial context remaining.
+
+### S0 — Safety rails
+
+> You are implementing Phase 0 of the Collaborative Docs project at `C:\MultiUser Doc SYS`. Read `docs/IMPLEMENTATION_HANDOVER.md` first. Do not re-audit the whole repository. Implement only Phase 0: Git baseline, safe test database guard, app/server entry-point split, Jest environment and Prisma-client fixes, client ESLint config, `type-check` script, server lint fixes, and root `verify` script. Do not change collaboration behaviour or client UI in this session. Run the focused verification commands. Update the handover with a Session log entry: changed files, commands run, results, remaining risks, and the exact next task. Stop after Phase 0 acceptance criteria are met.
+
+### S1 — WebSocket authorization
+
+> You are implementing Phase 1a of the Collaborative Docs project at `C:\MultiUser Doc SYS`. Read `docs/IMPLEMENTATION_HANDOVER.md` first. Implement only WebSocket write authorization: one role resolver, authorized-role state on the socket, prior-join requirement, OWNER/EDITOR requirement for `yjs-update` and `document-save`, payload validation, size/rate limits, and no room creation for unauthorized documents. Add regression tests for viewer, non-member, unjoined, editor, and owner cases. Do not change Yjs persistence or client code in this session. Run the focused tests. Update the handover with a Session log entry and the exact next task. Stop after acceptance criteria are met.
+
+### S2 — Yjs persistence and sync
+
+> You are implementing Phase 1b/1c of the Collaborative Docs project at `C:\MultiUser Doc SYS`. Read `docs/IMPLEMENTATION_HANDOVER.md` first. Implement canonical Yjs persistence and synchronisation: Prisma schema fields and migration, load `yjsState` on room open, seed legacy `content`, use `Y.XmlFragment`, state-vector exchange on join and reconnect, remote origin tagging, debounced plus maximum-wait saves, flush on last disconnect and graceful shutdown, and revision throttling. Do not modify client UI except where strictly required for the sync protocol. Add integration tests for persistence across restart, disconnect flush, reconnect, and concurrent edits. Run the focused tests. Update the handover with a Session log entry and the exact next task. Stop after acceptance criteria are met.
+
+### S3 — Client integration
+
+> You are implementing Phase 2 of the Collaborative Docs project at `C:\MultiUser Doc SYS`. Read `docs/IMPLEMENTATION_HANDOVER.md` first. Implement only client integration correctness: align document/sharing/revision service response handling, use `document.userRole`, enforce TipTap read-only mode, hide unauthorized actions, fix sharing endpoints and member-ID semantics, fix revision fields, fix CORS/port configuration, remove duplicate REST autosave, refresh socket authentication, and add reconnect/save-error handling. Do not modify server production code or the Prisma schema. Run client type-check and lint. Update the handover with a Session log entry and the exact next task. Stop after acceptance criteria are met.
+
+### S4 — Revision restore and XSS
+
+> You are implementing Phase 3 of the Collaborative Docs project at `C:\MultiUser Doc SYS`. Read `docs/IMPLEMENTATION_HANDOVER.md` first. Implement only revision history improvements: version numbers, title snapshots, author attribution, revision throttling, authorized restore through a Yjs transaction, server-side sanitisation, and safe revision rendering. Add tests for creation, listing, preview, restore, permissions, and malicious HTML. Do not start operations hardening or UI polish. Run focused tests. Update the handover with a Session log entry and the exact next task. Stop after acceptance criteria are met.
+
+### S5 — Security and operations
+
+> You are implementing Phase 4 of the Collaborative Docs project at `C:\MultiUser Doc SYS`. Read `docs/IMPLEMENTATION_HANDOVER.md` first. Implement only security and operations hardening: production secret validation, hashed refresh tokens, CSRF protection, autosave-safe rate limits, socket limits, initial Prisma migration, deployment migration command, Docker build-time environment handling, production CORS, health checks, and CI. Do not change document-editing behaviour. Run the relevant verification commands. Update the handover with a Session log entry and the exact next task. Stop after acceptance criteria are met.
+
+### S6 — End-to-end quality
+
+> You are implementing Phase 5 of the Collaborative Docs project at `C:\MultiUser Doc SYS`. Read `docs/IMPLEMENTATION_HANDOVER.md` first. Implement only end-to-end tests and UX polish: Playwright coverage for login, dashboard, editing, sharing, revisions, reconnect; loading/saving/error/offline states; responsive and accessibility review. Do not change server contracts unless a test exposes a real defect; if it does, document it and fix the smallest cause. Run the full verification suite. Update the handover with a Session log entry and final status.
+
+---
+
+## Session log template
+
+Append this at the end of each session:
+
+```md
+### Session log — S<N> — <date>
+
+Status: complete / partial / blocked
+
+Changed files:
+- ...
+
+Commands run:
+- `...` → pass/fail (exact summary)
+
+Tests added:
+- ...
+
+Known issues / remaining risks:
+- ...
+
+Next session:
+- S<N+1>: <exact first task>
+- Read: <specific files>
+```
+
+---
+
+## Fallback: parallel sessions
+
+Use only if the user explicitly wants parallel work. Complete Phase 0 and freeze the API contract first.
+
+### Session A — Server collaboration owner
+
+**Owns:**
+
+- `server/src/websocket/**`
+- `server/src/services/document.service.js`
+- `server/src/services/revision.service.js`
+- `server/src/controllers/document.controller.js`
+- `server/src/controllers/revision.controller.js`
+- `server/prisma/**`
+- `server/src/middleware/authorize.js`
+
+**Prompt:**
+
+> You are the server collaboration owner for the Collaborative Docs project at `C:\MultiUser Doc SYS`. Read `docs/IMPLEMENTATION_HANDOVER.md` and the audit findings first. Implement Phase 1 only: WebSocket authorization, canonical Yjs persistence, load/seed on room open, state-vector sync, debounced plus maximum-wait saves, flush on disconnect/shutdown, and revision throttling. Do not modify client files. Do not run destructive database commands. Add integration tests using the isolated test database. Run the server type/lint/test commands and report exact results. Do not claim success without execution.
+
+### Session B — Client integration owner
+
+**Owns:**
+
+- `client/src/services/**`
+- `client/src/hooks/useCollaboration.ts`
+- `client/src/pages/**`
+- `client/src/components/Editor/**`
+- `client/src/components/Sharing/**`
+- `client/src/utils/permissions.ts`
+- `client/vite.config.ts`
+
+**Prompt:**
+
+> You are the client integration owner for the Collaborative Docs project at `C:\MultiUser Doc SYS`. Read `docs/IMPLEMENTATION_HANDOVER.md` and the audit findings first. Implement Phase 2 only: align API response handling, use `userRole`, enforce read-only editor state, fix sharing and revision service contracts, fix CORS/port configuration, remove duplicate autosave, and handle socket token refresh. Do not modify server files or the Prisma schema. Do not change the frozen API contract without coordinating with Session A. Run the client type-check and lint commands and report exact results.
+
+### Session C — Verification owner
+
+**Owns:**
+
+- `server/tests/**`
+- root verification scripts
+- CI configuration
+- test documentation
+
+**Prompt:**
+
+> You are the verification owner for the Collaborative Docs project at `C:\MultiUser Doc SYS`. Read `docs/IMPLEMENTATION_HANDOVER.md`. Do not modify production application code. First make the test harness safe: require `TEST_DATABASE_URL`, prevent app import from listening, and ensure the API and test helpers share one Prisma client. Then write regression tests for WebSocket viewer/unauthorized writes, persistence across restart, disconnect flush, reconnect sync, concurrent edits, revision restore, and XSS handling. Run only against the isolated test database. Report exact command results and any remaining untested scenarios.
+
+### Integration order
+
+1. Session A completes and freezes the server contract.
+2. Session B integrates against that contract.
+3. Session C verifies the merged result.
+4. A final review session runs the full verification suite and checks for regressions.
+
+### File ownership rules
+
+- Never edit files owned by another session.
+- Never change the API contract in Session B.
+- Never change production code in Session C.
+- If a shared contract must change, stop and update the handover first.
+- Use separate Git branches or worktrees once Git is initialized.
+
+---
+
+## First implementation task
+
+**Make WebSocket collaboration writes fail closed.**
+
+This is the smallest high-severity change:
+
+- Add a role resolver and socket membership state.
+- Require prior authorized join for `yjs-update` and `document-save`.
+- Require `OWNER` or `EDITOR`.
+- Validate payloads and limit size/rate.
+- Add regression tests for viewer, non-member, and unjoined writes.
+- Do not combine it with persistence changes.
+
+After that, proceed to canonical Yjs persistence.
+
+---
+
+## Session log
+
+### Session log — S0 — 2026-10-29
+
+Status: complete
+
+Changed files:
+
+- `package.json` — added `type-check` and `verify` scripts.
+- `client/package.json` — added `type-check` script.
+- `client/.eslintrc.cjs` — added ESLint configuration.
+- `client/src/components/Dashboard/DocumentCard.tsx` — removed an unused eslint-disable directive.
+- `server/package.json` — server entry point changed to `src/server.js`; Jest `setupFiles` added; Jest binary path fixed for workspace hoisting.
+- `server/src/app.js` — no longer starts listening or owns process lifecycle.
+- `server/src/server.js` — new process entry point with listen and graceful shutdown.
+- `server/nodemon.json` — updated to run `src/server.js`.
+- `server/tests/env.cjs` — new test environment guard requiring `TEST_DATABASE_URL`.
+- `server/tests/setup.js` — reuses the app Prisma client; env setup moved to `tests/env.cjs`; duplicate cleanup removed from test files.
+- `server/tests/auth.test.js`, `document.test.js`, `permissions.test.js`, `collaboration.test.js` — removed duplicate cleanup and unused imports.
+- `.env.example` — documented `TEST_DATABASE_URL`.
+- `docs/IMPLEMENTATION_HANDOVER.md` — this handover.
+
+Commands run:
+
+- `npm run lint` (root) → pass.
+- `npm run type-check` (root) → pass.
+- `npm run build` (client) → pass; Vite reported a CSS `@import` order warning and a chunk-size warning.
+- `prisma validate` → pass.
+- `prisma generate` → pass.
+- Imported `server/src/app.js` and checked `httpServer.listening` → `false`.
+- `node -e "require('./tests/env.cjs')"` → failed with the expected guard: `TEST_DATABASE_URL is required to run tests.`
+
+Tests added:
+
+- None yet. Test database is not configured locally.
+
+Known issues / remaining risks:
+
+- `TEST_DATABASE_URL` is not set in the local environment, so the server test suite has not been executed.
+- PostgreSQL is not reachable at `localhost:5432` in this environment.
+- The Vite CSS import-order warning and large bundle warning are pre-existing and not part of Phase 0.
+- Root `npm run build` still invokes a server build script that does not exist; client build was verified directly.
+
+Next session:
+
+- S1: WebSocket write authorization only.
+- Read: `server/src/websocket/handlers/collaboration.handler.js`, `server/src/websocket/rooms.js`, `server/src/middleware/authorize.js`, `server/tests/collaboration.test.js`.
+

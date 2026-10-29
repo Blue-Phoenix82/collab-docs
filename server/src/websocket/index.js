@@ -1,0 +1,87 @@
+/**
+ * src/websocket/index.js
+ * Socket.IO server setup.
+ * Attaches JWT auth middleware, registers collaboration and presence handlers.
+ */
+
+import { Server } from 'socket.io';
+import { verifyAccessToken } from '../utils/jwt.js';
+import { registerCollaborationHandlers } from './handlers/collaboration.handler.js';
+import { registerPresenceHandlers } from './handlers/presence.handler.js';
+import logger from '../config/logger.js';
+import config from '../config/env.js';
+
+/**
+ * Initialize Socket.IO on the given HTTP server.
+ * @param {import('http').Server} httpServer
+ * @returns {import('socket.io').Server}
+ */
+export function initializeWebSocket(httpServer) {
+  const io = new Server(httpServer, {
+    cors: {
+      origin: config.clientOrigin,
+      methods: ['GET', 'POST'],
+      credentials: true,
+    },
+    transports: ['websocket', 'polling'],
+    pingTimeout: 30000,
+    pingInterval: 10000,
+  });
+
+  // ── Authentication Middleware ─────────────────────────────────────────────
+  io.use((socket, next) => {
+    try {
+      // Accept token from query string or auth object (for flexibility)
+      const token =
+        socket.handshake.auth?.token ||
+        socket.handshake.query?.token;
+
+      if (!token) {
+        return next(new Error('Authentication required. Provide a token in handshake.auth.token'));
+      }
+
+      const decoded = verifyAccessToken(token);
+
+      // Attach user to socket — only safe fields
+      socket.data.user = {
+        id: decoded.id,
+        email: decoded.email,
+        name: decoded.name,
+      };
+
+      logger.info('Socket authenticated', {
+        socketId: socket.id,
+        userId: decoded.id,
+      });
+
+      next();
+    } catch (err) {
+      logger.warn('Socket authentication failed', {
+        socketId: socket.id,
+        error: err.message,
+      });
+
+      if (err.name === 'TokenExpiredError') {
+        return next(new Error('Access token has expired.'));
+      }
+      return next(new Error('Invalid access token.'));
+    }
+  });
+
+  // ── Connection Handler ────────────────────────────────────────────────────
+  io.on('connection', (socket) => {
+    logger.info('Socket connected', {
+      socketId: socket.id,
+      userId: socket.data.user.id,
+    });
+
+    // Register feature handlers
+    registerCollaborationHandlers(socket, io);
+    registerPresenceHandlers(socket, io);
+  });
+
+  logger.info('Socket.IO server initialized');
+  return io;
+}
+
+export default initializeWebSocket;
