@@ -2,7 +2,7 @@
 
 Date: 2026-10-29
 Repository: `C:\MultiUser Doc SYS`
-Status: Phase 0 complete (commit `024fff1`); Phase 1a complete (commit `a11ed80`); Phase 1b/1c implementation complete (commit `380afe3`); Phase 2 implementation complete (commit `0c95908`); Phase 3 implementation complete (commit `2543d37`); Phase 4 implementation complete (commit pending in this session). Integration tests are written but not yet executed because no test database is available.
+Status: Phase 0 complete (commit `024fff1`); Phase 1a complete (commit `a11ed80`); Phase 1b/1c implementation complete (commit `380afe3`); Phase 2 implementation complete (commit `0c95908`); Phase 3 implementation complete (commit `2543d37`); Phase 4 implementation complete (commit `d4ad875`). Integration tests are written but not yet executed because no test database is available.
 
 ## Bottom line
 
@@ -663,7 +663,7 @@ Next session:
 
 ### Session log — S5 — 2026-10-29
 
-Status: implementation complete (commit pending in this session); static checks, production build, CSRF unit tests, environment-validation tests, and the mocked-Prisma restore harness pass. Database-backed integration tests and Docker remain unverified because PostgreSQL and Docker are unavailable.
+Status: implementation complete (commit `d4ad875`); static checks, production build, CSRF unit tests, environment-validation tests, and the mocked-Prisma restore harness pass. Database-backed integration tests and Docker remain unverified because PostgreSQL and Docker are unavailable.
 
 Changed files:
 
