@@ -2,7 +2,7 @@
 
 Date: 2026-10-29
 Repository: `C:\MultiUser Doc SYS`
-Status: Phase 0 complete (commit `024fff1`); Phase 1a complete (commit `a11ed80`); Phase 1b/1c implementation complete (commit `380afe3`); Phase 2 implementation complete. Integration tests are written but not yet executed because no test database is available.
+Status: Phase 0 complete (commit `024fff1`); Phase 1a complete (commit `a11ed80`); Phase 1b/1c implementation complete (commit `380afe3`); Phase 2 implementation complete (commit `0c95908`). Integration tests are written but not yet executed because no test database is available.
 
 ## Bottom line
 
@@ -532,7 +532,7 @@ Next session:
 
 ### Session log — S3 — 2026-10-29
 
-Status: implementation complete; client static verification and production build pass. Integration tests remain blocked by the missing test database.
+Status: implementation complete (commit `0c95908`); client static verification and production build pass. Integration tests remain blocked by the missing test database.
 
 Changed files:
 
