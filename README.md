@@ -125,8 +125,11 @@ users
 documents
   id (UUID PK)
   title
-  content (TipTap JSON)
+  content (derived plain-text snapshot)
+  yjs_state (canonical Yjs state)
+  content_format
   owner_id (FK → users)
+  revision_version (latest revision number)
   created_at, updated_at
 
 document_members
@@ -140,7 +143,10 @@ document_members
 document_revisions
   id (UUID PK)
   document_id (FK → documents)
-  content
+  version (document-scoped, UNIQUE with document_id)
+  title (snapshot at creation time)
+  content (sanitized plain-text snapshot)
+  yjs_state (optional canonical snapshot for restore)
   created_by (FK → users)
   created_at
 
@@ -190,6 +196,7 @@ Interactive Swagger UI is available at: `http://localhost:5000/api/docs`
 |--------|----------|------|---------------|
 | GET | `/api/documents/:id/revisions` | ✅ | VIEWER+ |
 | GET | `/api/documents/:id/revisions/:revId` | ✅ | VIEWER+ |
+| POST | `/api/documents/:id/revisions/:revId/restore` | ✅ | EDITOR+ |
 
 ---
 
@@ -333,7 +340,7 @@ Test coverage includes:
 
 2. **Revision storage**: Full content snapshots (not diffs). For large documents with frequent edits, a `diff-match-patch` approach would reduce storage.
 
-3. **No version restore**: Revision history is read-only. One-click restore is marked as future work.
+3. **Revision restore scope**: Restoring a revision replaces document content through the live Yjs document and creates a new versioned snapshot. The title snapshot is displayed for context but the current title is preserved.
 
 4. **WebSocket token refresh**: JWT is verified on Socket.IO connection. Long-lived connections (>15 min) don't handle token expiry on the socket channel (acceptable for MVP).
 

@@ -2,7 +2,7 @@
 
 Date: 2026-10-29
 Repository: `C:\MultiUser Doc SYS`
-Status: Phase 0 complete (commit `024fff1`); Phase 1a complete (commit `a11ed80`); Phase 1b/1c implementation complete (commit `380afe3`); Phase 2 implementation complete (commit `0c95908`). Integration tests are written but not yet executed because no test database is available.
+Status: Phase 0 complete (commit `024fff1`); Phase 1a complete (commit `a11ed80`); Phase 1b/1c implementation complete (commit `380afe3`); Phase 2 implementation complete (commit `0c95908`); Phase 3 implementation complete (this session). Integration tests are written but not yet executed because no test database is available.
 
 ## Bottom line
 
@@ -591,4 +591,73 @@ Next session:
 - S4: revision history and restore (Phase 3).
 - First task: add revision version/title snapshots and author attribution, add an authorized restore endpoint that applies the restored text through a Yjs transaction, sanitize stored content, and add tests for restore permissions and malicious HTML.
 - Read: `server/prisma/schema.prisma`, `server/src/services/revision.service.js`, `server/src/controllers/revision.controller.js`, `server/src/services/collaboration-persistence.service.js`, `server/src/websocket/handlers/collaboration.handler.js`, `client/src/components/Editor/RevisionHistory.tsx`, `client/src/services/revision.service.ts`.
+
+### Session log — S4 — 2026-10-29
+
+Status: implementation complete and committed locally; static checks, production build, and a mocked-Prisma restore harness pass. Integration tests remain blocked by the missing test database.
+
+Changed files:
+
+- `server/prisma/schema.prisma` — added `Document.revisionVersion` (document-scoped counter) and `DocumentRevision.version`, `title`, and optional `yjsState`; added `@@unique([documentId, version])`.
+- `server/prisma/migrations/20261029210000_revision_history/migration.sql` — additive migration that backfills versions oldest-first per document, copies the current document title into existing rows, advances each document counter, then enforces the unique version constraint.
+- `server/src/utils/sanitizeContent.js` — new `sanitizePlainText()`, `sanitizeRevisionContent()`, and `sanitizeTitle()` helpers; strips HTML comments, dangerous blocks, and tags while preserving comparisons such as `2 < 3 and 4 > 1`.
+- `server/src/services/revision-snapshot.service.js` — shared revision selects, sanitized row construction, and `createRevisionInTransaction()` which increments the document counter and creates the versioned revision atomically.
+- `server/src/services/revision.service.js` — versioned listing (newest first, capped at 100), sanitized previews, document-scoped revision lookup to block cross-document IDOR, authorized restore, and empty-room cleanup after REST restores.
+- `server/src/services/collaboration-persistence.service.js` — automatic revisions now store version, title, sanitized content, Yjs state, and last-editor attribution; added `applyRevisionToDoc()`, Yjs snapshot cloning, plain-text fallback for legacy revisions, and restore-aware flushes.
+- `server/src/websocket/rooms.js` — added `restorePromise` to the room model.
+- `server/src/websocket/handlers/collaboration.handler.js` — `yjs-update` waits for an active restore before applying an edit.
+- `server/src/websocket/index.js` — broadcasts `document-restored` with the resulting Yjs update and source revision.
+- `server/src/controllers/revision.controller.js` and `server/src/routes/revision.routes.js` — added `POST /api/documents/:id/revisions/:revisionId/restore`; list/detail now use `requireDocumentAccess('VIEWER')`, restore uses `('EDITOR')`, and detail passes the URL document ID to the service.
+- `server/src/api-docs/swagger.js` — documented version/title fields, sanitized content, and the restore endpoint.
+- `server/tests/revisions.test.js` — new suite for creation, listing, preview, cross-document denial, restore, broadcast convergence, permissions, and malicious HTML.
+- `server/tests/collaboration.test.js` — throttle test now asserts revision version, title snapshot, and author attribution.
+- `client/src/types/index.ts` — `DocumentRevision` now includes `version` and `title`; added `RevisionRestoreResult`.
+- `client/src/services/revision.service.ts` — added `restoreRevision()`.
+- `client/src/components/Editor/RevisionHistory.tsx` — displays version/title, offers restore to OWNER/EDITOR only, renders revision content strictly as text, and reloads the list after a restore.
+- `client/src/pages/DocumentPage.tsx` — passes `canRestore={canEdit(userRole)}`.
+- `client/src/hooks/useCollaboration.ts` — applies `document-restored` updates with the `remote` origin.
+- `README.md` — documented revision version/title/Yjs fields, the restore endpoint, and the restore scope.
+- `docs/IMPLEMENTATION_HANDOVER.md` — this session log and status update.
+
+Commands run:
+
+- `prisma validate` → pass.
+- `prisma generate` → pass.
+- `npm run lint --workspace=server` → pass.
+- `npm run type-check --workspace=client` → pass.
+- `npm run lint --workspace=client` → pass.
+- `npm run build` (root) → pass; client `tsc && vite build` and server `prisma generate` succeeded. Only the pre-existing >500 kB chunk-size warning remains.
+- Imported `server/src/app.js` and checked `httpServer.listening` → `false`.
+- Mocked-Prisma restore harness (real Yjs/rooms/services) → pass, 21 assertions covering viewer denial, version increments, title/author snapshots, Yjs restore, broadcast convergence, sanitized legacy restore, and empty-room cleanup.
+- `npm test --workspace=server` → blocked before execution: `TEST_DATABASE_URL is required...`; all 5 suites failed at the guard, 0 tests ran. No database-backed tests were executed.
+
+Tests added but not executed:
+
+- Revision creation stores document-scoped versions, title snapshots, and author attribution.
+- Revision listing is newest-first and omits content; detail returns sanitized content.
+- A revision ID from another document returns 404 through the wrong document URL.
+- Restore applies the snapshot through the canonical Yjs room, persists canonical state, advances the version, and creates a new revision.
+- Connected collaborators receive `document-restored` and converge on the restored content.
+- VIEWER can preview but cannot restore; non-members cannot list, preview, or restore; unauthenticated restore returns 401; OWNER can restore.
+- Malicious HTML is stripped when stored, when read, and when restored.
+- The collaboration throttle test asserts version 1, title snapshot, and author attribution.
+
+Known issues / remaining risks:
+
+- Integration tests still cannot run: `TEST_DATABASE_URL` is unset and PostgreSQL/Docker are unavailable. The new migration has not been applied or verified against a real database.
+- An existing development database created with `prisma db push` must be baselined with `prisma migrate resolve --applied 20261029200000_init` after confirming its schema, or recreated; do not run destructive commands without approval.
+- The restore update is broadcast before the database transaction commits. If persistence fails, the room is marked dirty and retried, but clients have already converged on the restored content; there is no rollback broadcast.
+- Restore serialization uses an in-process `room.restorePromise`; it does not coordinate multiple server processes (the Yjs rooms are already single-process).
+- Sanitization is deliberately regex-based and conservative. It strips any well-formed tag-like text from the derived plain-text snapshot; the canonical Yjs state is unchanged, so editor formatting survives.
+- Restoring a revision replaces content only. The title snapshot is shown for context, but the current document title is preserved.
+- Revision listing is capped at 100 entries; pagination remains future work.
+- The authorized socket role is cached at join time; revoking membership on an already-connected socket still requires a rejoin/reconnect.
+- `cursor-update` and `awareness-update` still lack join/role checks; `document-save` is not rate-limited. These remain Phase 4 concerns.
+- The client restore path is type-checked and production-built, but the browser flow was not runtime-tested; Playwright coverage remains Phase 5.
+
+Next session:
+
+- S5: security and operations hardening (Phase 4).
+- First task: reject placeholder secrets in production, hash refresh tokens at rest, add CSRF protection for cookie-based endpoints, and tune autosave/socket rate limits. Then verify migrations, production CORS, health/readiness checks, Docker, and CI.
+- Read: `server/src/config/env.js`, `server/src/services/auth.service.js`, `server/src/middleware/rateLimiter.js`, `server/src/websocket/handlers/collaboration.handler.js`, `server/prisma/migrations/**`, `Dockerfile`/`docker-compose.yml` if present, and `.github/workflows/**` if present.
 

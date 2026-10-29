@@ -176,6 +176,8 @@ const options = {
           type: 'object',
           properties: {
             id: { type: 'string', format: 'uuid' },
+            version: { type: 'integer', minimum: 1 },
+            title: { type: 'string' },
             createdAt: { type: 'string', format: 'date-time' },
             author: { $ref: '#/components/schemas/User' },
           },
@@ -184,9 +186,11 @@ const options = {
           type: 'object',
           properties: {
             id: { type: 'string', format: 'uuid' },
-            content: { type: 'string' },
-            createdAt: { type: 'string', format: 'date-time' },
             documentId: { type: 'string', format: 'uuid' },
+            version: { type: 'integer', minimum: 1 },
+            title: { type: 'string' },
+            content: { type: 'string', description: 'Sanitized plain-text snapshot.' },
+            createdAt: { type: 'string', format: 'date-time' },
             author: { $ref: '#/components/schemas/User' },
           },
         },
@@ -595,6 +599,52 @@ const options = {
             401: { $ref: '#/components/responses/Unauthorized' },
             403: { $ref: '#/components/responses/Forbidden' },
             404: { $ref: '#/components/responses/NotFound' },
+          },
+        },
+      },
+      '/documents/{id}/revisions/{revisionId}/restore': {
+        post: {
+          tags: ['Revisions'],
+          summary: 'Restore a revision into the live document (EDITOR+ only)',
+          description:
+            'Applies the revision through a Yjs transaction, persists a new versioned snapshot, and broadcasts the resulting update to connected clients.',
+          security: [{ BearerAuth: [] }],
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+            { name: 'revisionId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+          ],
+          responses: {
+            200: {
+              description: 'Revision restored and a new revision created.',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      data: {
+                        type: 'object',
+                        properties: {
+                          revision: { $ref: '#/components/schemas/Revision' },
+                          document: {
+                            type: 'object',
+                            properties: {
+                              id: { type: 'string', format: 'uuid' },
+                              title: { type: 'string' },
+                              content: { type: 'string' },
+                              updatedAt: { type: 'string', format: 'date-time' },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            401: { $ref: '#/components/responses/Unauthorized' },
+            403: { $ref: '#/components/responses/Forbidden' },
+            404: { $ref: '#/components/responses/NotFound' },
+            503: { description: 'The current document could not be saved before restoring.' },
           },
         },
       },

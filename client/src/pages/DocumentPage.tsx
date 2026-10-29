@@ -181,6 +181,7 @@ export default function DocumentPage() {
         <RevisionHistory
           documentId={id}
           onClose={() => setShowHistory(false)}
+          canRestore={canEdit(userRole)}
         />
       )}
 

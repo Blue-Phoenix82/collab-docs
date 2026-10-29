@@ -138,6 +138,17 @@ export function useCollaboration(
       setSaveStatus('saved');
     }
 
+    // 8. Server-originated revision restore
+    function onDocumentRestored({
+      update,
+    }: {
+      docId: string;
+      update: ArrayBuffer | Uint8Array;
+    }) {
+      Y.applyUpdate(ydoc, new Uint8Array(update), 'remote');
+      setSaveStatus('saved');
+    }
+
     function onError({ message, code }: { message: string; code?: string }) {
       console.warn('[Collaboration] Server error:', message);
       if (
@@ -156,6 +167,7 @@ export function useCollaboration(
     socket.on('yjs-update', onYjsUpdate);
     socket.on('presence-update', onPresenceUpdate);
     socket.on('document-saved', onDocumentSaved);
+    socket.on('document-restored', onDocumentRestored);
     socket.on('error', onError);
 
     // If already connected, join immediately
@@ -187,6 +199,7 @@ export function useCollaboration(
       socket.off('yjs-update', onYjsUpdate);
       socket.off('presence-update', onPresenceUpdate);
       socket.off('document-saved', onDocumentSaved);
+      socket.off('document-restored', onDocumentRestored);
       socket.off('error', onError);
       ydoc.off('update', onYDocUpdate);
       ydoc.destroy();

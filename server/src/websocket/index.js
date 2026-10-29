@@ -73,6 +73,19 @@ export function initializeWebSocket(httpServer) {
     io.to(docId).emit('document-saved', { docId, savedAt });
   });
 
+  // Broadcast a server-originated revision restore to every connected client.
+  collaborationEvents.on(
+    'document-restored',
+    ({ docId, update, sourceRevision, savedAt }) => {
+      io.to(docId).emit('document-restored', {
+        docId,
+        update,
+        sourceRevision,
+        savedAt,
+      });
+    },
+  );
+
   // ── Connection Handler ────────────────────────────────────────────────────
   io.on('connection', (socket) => {
     logger.info('Socket connected', {

@@ -29,6 +29,7 @@ import {
 import {
   addUserToRoom,
   removeUserFromRoom,
+  getRoom,
   getRoomDocIfExists,
   getRoomUserCount,
   getRoomUsers,
@@ -302,7 +303,7 @@ export function registerCollaborationHandlers(socket, io) {
   });
 
   // ── yjs-update ─────────────────────────────────────────────────────────────
-  socket.on('yjs-update', (payload) => {
+  socket.on('yjs-update', async (payload) => {
     try {
       const { docId, update } =
         payload && typeof payload === 'object' ? payload : {};
@@ -324,6 +325,11 @@ export function registerCollaborationHandlers(socket, io) {
         }
         return;
       }
+
+      // A REST revision restore replaces the canonical fragment. Wait for it
+      // to finish so concurrent edits are applied to the restored state.
+      const room = getRoom(docId);
+      if (room?.restorePromise) await room.restorePromise;
 
       const ydoc = getRoomDocIfExists(docId);
       if (!ydoc) {

@@ -39,17 +39,19 @@ model User {
 }
 
 model Document {
-  id            String   @id @default(uuid())
-  title         String   @default("Untitled Document") @db.VarChar(500)
-  // Derived plain-text snapshot for search, revisions, and non-collaborative reads.
-  content       String   @default("") @db.Text
+  id              String   @id @default(uuid())
+  title           String   @default("Untitled Document") @db.VarChar(500)
+  // Derived sanitized plain-text snapshot for search and non-collaborative reads.
+  content         String   @default("") @db.Text
   // Canonical Yjs document state (Y.encodeStateAsUpdate).
-  yjsState      Bytes?   @map("yjs_state")
+  yjsState        Bytes?   @map("yjs_state")
   // Identifies how yjsState/content were produced. "legacy" means no Yjs state yet.
-  contentFormat String   @default("legacy") @map("content_format") @db.VarChar(32)
-  ownerId       String   @map("owner_id")
-  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz
+  contentFormat   String   @default("legacy") @map("content_format") @db.VarChar(32)
+  ownerId         String   @map("owner_id")
+  // Monotonic counter used to allocate document-scoped revision versions.
+  revisionVersion Int      @default(0) @map("revision_version")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
   // Relations
   owner     User               @relation("DocumentOwner", fields: [ownerId], references: [id], onDelete: Cascade)
@@ -81,7 +83,14 @@ model DocumentMember {
 model DocumentRevision {
   id         String   @id @default(uuid())
   documentId String   @map("document_id")
+  // Document-scoped monotonic version, starting at 1.
+  version    Int
+  // Title at the time the snapshot was taken.
+  title      String   @db.VarChar(500)
+  // Sanitized plain-text snapshot for previews and search.
   content    String   @db.Text
+  // Optional canonical Yjs snapshot used to restore rich text exactly.
+  yjsState   Bytes?   @map("yjs_state")
   createdBy  String   @map("created_by")
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz
 
@@ -89,6 +98,7 @@ model DocumentRevision {
   document Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
   author   User     @relation(fields: [createdBy], references: [id], onDelete: Cascade)
 
+  @@unique([documentId, version])
   @@map("document_revisions")
   @@index([documentId, createdAt(sort: Desc)])
 }

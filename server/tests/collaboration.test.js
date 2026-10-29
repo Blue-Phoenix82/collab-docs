@@ -855,6 +855,14 @@ describe('WebSocket persistence and sync', () => {
       });
       expect(count).toBe(1);
 
+      const firstRevision = await prisma.documentRevision.findFirst({
+        where: { documentId: doc.id },
+        select: { version: true, title: true, createdBy: true },
+      });
+      expect(firstRevision.version).toBe(1);
+      expect(firstRevision.title).toBe('Test Document');
+      expect(firstRevision.createdBy).toBe(owner.id);
+
       client.emit('yjs-update', {
         docId: doc.id,
         update: makeUpdate('revision two'),

@@ -40,12 +40,21 @@ export interface DocumentMember {
 
 export interface DocumentRevision {
   id: string;
+  /** Document-scoped, monotonically increasing revision number. */
+  version: number;
+  /** Document title at the time this snapshot was taken. */
+  title: string;
   /** Present on revision detail responses. */
   documentId?: string;
   /** Present on revision detail responses; list responses omit it. */
   content?: string;
   author: Pick<User, 'id' | 'name' | 'email'>;
   createdAt: string;
+}
+
+export interface RevisionRestoreResult {
+  revision: DocumentRevision;
+  document: Pick<Document, 'id' | 'title' | 'content' | 'updatedAt'>;
 }
 
 // ─── API response wrappers ────────────────────────────────────────────────────

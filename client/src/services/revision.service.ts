@@ -1,5 +1,9 @@
 import api from './api';
-import { ApiResponse, DocumentRevision } from '@/types';
+import {
+  ApiResponse,
+  DocumentRevision,
+  RevisionRestoreResult,
+} from '@/types';
 
 interface RevisionListPayload {
   revisions: DocumentRevision[];
@@ -32,5 +36,18 @@ export const revisionService = {
       `/api/documents/${documentId}/revisions/${revisionId}`
     );
     return data.data.revision;
+  },
+
+  /**
+   * Restore a revision into the live collaborative document.
+   */
+  async restoreRevision(
+    documentId: string,
+    revisionId: string
+  ): Promise<RevisionRestoreResult> {
+    const { data } = await api.post<ApiResponse<RevisionRestoreResult>>(
+      `/api/documents/${documentId}/revisions/${revisionId}/restore`
+    );
+    return data.data;
   },
 };

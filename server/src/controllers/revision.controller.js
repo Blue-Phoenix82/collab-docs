@@ -25,6 +25,24 @@ export const listRevisions = asyncHandler(async (req, res) => {
  * Get the full content of a specific revision.
  */
 export const getRevision = asyncHandler(async (req, res) => {
-  const revision = await revisionService.getRevisionById(req.params.revisionId, req.user.id);
+  const revision = await revisionService.getRevisionById(
+    req.params.id,
+    req.params.revisionId,
+    req.user.id,
+  );
   return successResponse(res, { revision }, 'Revision fetched successfully.');
+});
+
+/**
+ * POST /api/documents/:id/revisions/:revisionId/restore
+ * Restore a revision into the live collaborative document.
+ * Requires EDITOR or OWNER access (also enforced by route middleware).
+ */
+export const restoreRevision = asyncHandler(async (req, res) => {
+  const result = await revisionService.restoreRevision(
+    req.params.id,
+    req.params.revisionId,
+    req.user.id,
+  );
+  return successResponse(res, result, 'Revision restored successfully.');
 });

@@ -12,6 +12,8 @@ import * as Y from 'yjs';
 import prisma from '../config/database.js';
 import logger from '../config/logger.js';
 import { getOrCreateRoom, getRoom, getRoomIds } from '../websocket/rooms.js';
+import { buildRevisionData } from './revision-snapshot.service.js';
+import { sanitizeRevisionContent } from '../utils/sanitizeContent.js';
 
 /**
  * Emits `document-saved` after a successful flush. The WebSocket layer listens
@@ -23,6 +25,8 @@ export const SAVE_DEBOUNCE_MS = 2000;
 export const SAVE_MAX_WAIT_MS = 10000;
 export const REVISION_MIN_INTERVAL_MS = 30000;
 export const CONTENT_FORMAT = 'yjs-xml-fragment';
+/** Yjs transaction origin for server-originated revision restores. */
+export const RESTORE_ORIGIN = 'revision-restore';
 
 /**
  * Extract readable text from a Y.XmlFragment used by TipTap.
@@ -80,6 +84,122 @@ export function seedLegacyContent(ydoc, content) {
   });
 
   return true;
+}
+
+/**
+ * Clone a Yjs XML node into a new, unattached node so it can be inserted into
+ * another Y.Doc. Yjs types cannot be shared between documents.
+ * @param {Y.XmlElement | Y.XmlText} node
+ * @returns {Y.XmlElement | Y.XmlText | null}
+ */
+function cloneXmlNode(node) {
+  if (node instanceof Y.XmlText) {
+    const clone = new Y.XmlText();
+    let index = 0;
+
+    for (const operation of node.toDelta()) {
+      if (typeof operation.insert === 'string') {
+        clone.insert(index, operation.insert, operation.attributes);
+        index += operation.insert.length;
+      } else {
+        clone.insertEmbed(index, operation.insert, operation.attributes);
+        index += 1;
+      }
+    }
+
+    return clone;
+  }
+
+  if (node instanceof Y.XmlElement) {
+    const clone = new Y.XmlElement(node.nodeName);
+
+    for (const [key, value] of Object.entries(node.getAttributes())) {
+      clone.setAttribute(key, value);
+    }
+
+    const children = node.toArray().map(cloneXmlNode).filter(Boolean);
+    if (children.length > 0) clone.insert(0, children);
+    return clone;
+  }
+
+  return null;
+}
+
+/**
+ * Build fresh XML nodes from a stored Yjs snapshot.
+ * @param {Uint8Array | Buffer} yjsState
+ * @returns {Array<Y.XmlElement | Y.XmlText>}
+ */
+function nodesFromYjsState(yjsState) {
+  const snapshotDoc = new Y.Doc();
+
+  try {
+    Y.applyUpdate(snapshotDoc, new Uint8Array(yjsState), 'revision');
+    return snapshotDoc
+      .getXmlFragment('content')
+      .toArray()
+      .map(cloneXmlNode)
+      .filter(Boolean);
+  } finally {
+    snapshotDoc.destroy();
+  }
+}
+
+/**
+ * Build paragraph nodes from sanitized plain text. Used for legacy revisions
+ * that predate canonical Yjs snapshots.
+ * @param {string} content
+ * @returns {Y.XmlElement[]}
+ */
+function nodesFromPlainText(content) {
+  if (content.length === 0) return [];
+
+  return content.split('\n').map((line) => {
+    const paragraph = new Y.XmlElement('paragraph');
+
+    if (line.length > 0) {
+      const text = new Y.XmlText();
+      text.insert(0, line);
+      paragraph.insert(0, [text]);
+    }
+
+    return paragraph;
+  });
+}
+
+/**
+ * Replace the live document content with a revision snapshot inside a Yjs
+ * transaction. The caller is responsible for persistence and broadcasting the
+ * resulting update to connected clients.
+ *
+ * @param {Y.Doc} ydoc
+ * @param {{ content?: string | null, yjsState?: Uint8Array | Buffer | null }} revision
+ * @returns {string} the resulting plain-text snapshot
+ */
+export function applyRevisionToDoc(ydoc, revision) {
+  let nodes;
+
+  if (revision.yjsState && revision.yjsState.length > 0) {
+    try {
+      nodes = nodesFromYjsState(revision.yjsState);
+    } catch (err) {
+      logger.warn('Failed to decode revision Yjs state; falling back to text', {
+        error: err.message,
+      });
+    }
+  }
+
+  if (!nodes) {
+    nodes = nodesFromPlainText(sanitizeRevisionContent(revision.content ?? ''));
+  }
+
+  const fragment = ydoc.getXmlFragment('content');
+  ydoc.transact(() => {
+    if (fragment.length > 0) fragment.delete(0, fragment.length);
+    if (nodes.length > 0) fragment.insert(0, nodes);
+  }, RESTORE_ORIGIN);
+
+  return extractPlainText(ydoc);
 }
 
 /**
@@ -159,7 +279,7 @@ export async function ensureRoomLoaded(docId) {
     room.loaded = true;
     // Avoid creating a duplicate revision immediately after every restart.
     room.lastRevisionAt = Date.now();
-    room.lastRevisionContent = extractPlainText(room.ydoc);
+    room.lastRevisionContent = sanitizeRevisionContent(extractPlainText(room.ydoc));
 
     if (room.dirty) scheduleRoomSave(docId);
 
@@ -194,6 +314,9 @@ export function flushRoom(docId, userId = null) {
   if (room.flushPromise) return room.flushPromise;
 
   room.flushPromise = (async () => {
+    // A restore owns the room while it replaces the canonical fragment.
+    if (room.restorePromise) await room.restorePromise;
+
     if (room.debounceTimer) {
       clearTimeout(room.debounceTimer);
       room.debounceTimer = null;
@@ -207,39 +330,50 @@ export function flushRoom(docId, userId = null) {
 
     const version = room.updateVersion;
     const state = Y.encodeStateAsUpdate(room.ydoc);
-    const content = extractPlainText(room.ydoc);
-    const authorId = userId ?? room.lastEditorId;
+    // The canonical Yjs state preserves the exact editor text. The derived
+    // snapshot is sanitized before storage so no plain-text field can carry
+    // executable markup into a future HTML renderer.
+    const content = sanitizeRevisionContent(extractPlainText(room.ydoc));
+    const revisionContent = content;
+    // Attribute automatic snapshots to the last editor, not necessarily the
+    // user who happened to trigger the save.
+    const authorId = room.lastEditorId ?? userId;
     const now = Date.now();
     const createRevision =
       Boolean(authorId) &&
       now - room.lastRevisionAt >= REVISION_MIN_INTERVAL_MS &&
-      content !== room.lastRevisionContent;
+      revisionContent !== room.lastRevisionContent;
 
-    const operations = [
-      prisma.document.update({
+    await prisma.$transaction(async (tx) => {
+      const document = await tx.document.update({
         where: { id: docId },
         data: {
           yjsState: Buffer.from(state),
           content,
           contentFormat: CONTENT_FORMAT,
+          ...(createRevision ? { revisionVersion: { increment: 1 } } : {}),
         },
-      }),
-    ];
+        select: { revisionVersion: true, title: true },
+      });
 
-    if (createRevision) {
-      operations.push(
-        prisma.documentRevision.create({
-          data: { documentId: docId, content, createdBy: authorId },
-        }),
-      );
-    }
-
-    await prisma.$transaction(operations);
+      if (createRevision) {
+        await tx.documentRevision.create({
+          data: buildRevisionData({
+            documentId: docId,
+            version: document.revisionVersion,
+            title: document.title,
+            content: revisionContent,
+            yjsState: state,
+            authorId,
+          }),
+        });
+      }
+    });
 
     if (room.updateVersion === version) room.dirty = false;
     if (createRevision) {
       room.lastRevisionAt = now;
-      room.lastRevisionContent = content;
+      room.lastRevisionContent = revisionContent;
     }
     if (room.dirty) scheduleRoomSave(docId);
 

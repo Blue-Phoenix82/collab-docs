@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { X, Clock, ChevronRight } from 'lucide-react';
+import { useState, useEffect, useCallback } from 'react';
+import { X, Clock, ChevronRight, RotateCcw } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { DocumentRevision } from '@/types';
 import { revisionService } from '@/services/revision.service';
@@ -10,31 +10,40 @@ import { formatFull, formatRelative } from '@/utils/formatDate';
 interface RevisionHistoryProps {
   documentId: string;
   onClose: () => void;
+  /** OWNER and EDITOR can restore; VIEWER can only inspect. */
+  canRestore?: boolean;
 }
 
-export function RevisionHistory({ documentId, onClose }: RevisionHistoryProps) {
-  const [revisions,     setRevisions]     = useState<DocumentRevision[]>([]);
-  const [isLoading,     setIsLoading]     = useState(true);
-  const [selectedRev,   setSelectedRev]   = useState<DocumentRevision | null>(null);
-  const [isLoadingRev,  setIsLoadingRev]  = useState(false);
+export function RevisionHistory({
+  documentId,
+  onClose,
+  canRestore = false,
+}: RevisionHistoryProps) {
+  const [revisions,    setRevisions]    = useState<DocumentRevision[]>([]);
+  const [isLoading,    setIsLoading]    = useState(true);
+  const [selectedRev,  setSelectedRev]  = useState<DocumentRevision | null>(null);
+  const [isLoadingRev, setIsLoadingRev] = useState(false);
+  const [isRestoring,  setIsRestoring]  = useState(false);
 
   // ─── Load revision list ───────────────────────────────────────────────────
-  useEffect(() => {
-    let cancelled = false;
-    async function load() {
-      setIsLoading(true);
+  const loadRevisions = useCallback(
+    async (showSpinner = true) => {
+      if (showSpinner) setIsLoading(true);
       try {
         const data = await revisionService.getRevisions(documentId);
-        if (!cancelled) setRevisions(data);
+        setRevisions(data);
       } catch {
-        if (!cancelled) toast.error('Failed to load revision history.');
+        toast.error('Failed to load revision history.');
       } finally {
-        if (!cancelled) setIsLoading(false);
+        if (showSpinner) setIsLoading(false);
       }
-    }
-    load();
-    return () => { cancelled = true; };
-  }, [documentId]);
+    },
+    [documentId]
+  );
+
+  useEffect(() => {
+    void loadRevisions();
+  }, [loadRevisions]);
 
   // ─── Load revision content ────────────────────────────────────────────────
   async function handleSelectRevision(revision: DocumentRevision) {
@@ -50,6 +59,28 @@ export function RevisionHistory({ documentId, onClose }: RevisionHistoryProps) {
       toast.error('Failed to load revision content.');
     } finally {
       setIsLoadingRev(false);
+    }
+  }
+
+  // ─── Restore revision ─────────────────────────────────────────────────────
+  async function handleRestore() {
+    if (!selectedRev || !canRestore || isRestoring) return;
+
+    const confirmed = window.confirm(
+      'Restore this revision? The current document will be replaced and a new revision will be saved.'
+    );
+    if (!confirmed) return;
+
+    setIsRestoring(true);
+    try {
+      await revisionService.restoreRevision(documentId, selectedRev.id);
+      toast.success('Revision restored.');
+      setSelectedRev(null);
+      await loadRevisions(false);
+    } catch {
+      toast.error('Failed to restore revision.');
+    } finally {
+      setIsRestoring(false);
     }
   }
 
@@ -106,13 +137,37 @@ export function RevisionHistory({ documentId, onClose }: RevisionHistoryProps) {
           {selectedRev ? (
             <div className="p-4">
               <div className="mb-3 text-xs text-gray-500">
-                <p className="font-medium text-gray-700">Revision snapshot</p>
+                <p className="font-medium text-gray-700">
+                  Version {selectedRev.version}
+                </p>
+                <p className="mt-0.5 truncate" title={selectedRev.title}>
+                  {selectedRev.title}
+                </p>
                 <p className="mt-0.5">{formatFull(selectedRev.createdAt)}</p>
                 <p className="mt-0.5">by {selectedRev.author.name}</p>
               </div>
+
+              {/* Revision content is plain text and is always rendered as text. */}
               <div className="text-gray-700 border border-gray-100 rounded-lg p-4 bg-gray-50 text-sm leading-relaxed whitespace-pre-wrap break-words">
                 {selectedRev.content ? selectedRev.content : <em>No content</em>}
               </div>
+
+              {canRestore && (
+                <button
+                  onClick={handleRestore}
+                  disabled={isRestoring}
+                  className="mt-3 w-full inline-flex items-center justify-center gap-2 rounded-lg bg-brand-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <RotateCcw className={`h-4 w-4 ${isRestoring ? 'animate-spin' : ''}`} />
+                  {isRestoring ? 'Restoring…' : 'Restore this version'}
+                </button>
+              )}
+
+              {canRestore && (
+                <p className="mt-2 text-center text-xs text-gray-400">
+                  Restoring creates a new revision so this change can be undone.
+                </p>
+              )}
             </div>
           ) : isLoading ? (
             <div className="flex justify-center items-center h-32">
@@ -138,7 +193,10 @@ export function RevisionHistory({ documentId, onClose }: RevisionHistoryProps) {
                     <Avatar name={rev.author.name} size="sm" />
                     <div className="flex-1 min-w-0">
                       <p className="text-xs font-medium text-gray-800 truncate">
-                        {index === 0 ? '🔵 Latest revision' : 'Earlier revision'}
+                        <span className="mr-1.5 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-semibold text-gray-600">
+                          v{rev.version}
+                        </span>
+                        {index === 0 ? 'Latest revision' : rev.title}
                       </p>
                       <p className="text-xs text-gray-500 truncate">
                         {rev.author.name}
