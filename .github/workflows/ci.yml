@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: collab_docs_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      NODE_ENV: test
+      # The API tests always use TEST_DATABASE_URL. DATABASE_URL only has to be
+      # a different value so the destructive-test guard in tests/env.cjs passes.
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/collab_docs
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/collab_docs_test?schema=public
+      JWT_ACCESS_SECRET: ci-access-secret-min-32-characters-long
+      JWT_REFRESH_SECRET: ci-refresh-secret-min-32-characters-long
+      COOKIE_SECRET: ci-cookie-secret-min-32-characters-long
+      CLIENT_ORIGIN: http://localhost:5173
+      LOG_LEVEL: error
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate Prisma schema
+        run: npx prisma validate --schema server/prisma/schema.prisma
+
+      - name: Generate Prisma client
+        run: npm run db:generate --workspace=server
+
+      - name: Apply test database migrations
+        run: npm run db:deploy --workspace=server
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+
+      - name: Lint server
+        run: npm run lint --workspace=server
+
+      - name: Lint client
+        run: npm run lint --workspace=client
+
+      - name: Type-check client
+        run: npm run type-check --workspace=client
+
+      - name: Build
+        run: npm run build
+
+      - name: Test server
+        run: npm test --workspace=server

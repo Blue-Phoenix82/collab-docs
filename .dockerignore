@@ -1,0 +1,16 @@
+# Docker build context is the repository root for both images.
+.git
+.gitignore
+node_modules
+**/node_modules
+**/dist
+**/coverage
+**/logs
+**/.env
+**/.env.*
+**/*.log
+npm-debug.log*
+docs
+.opencode
+.vscode
+.idea

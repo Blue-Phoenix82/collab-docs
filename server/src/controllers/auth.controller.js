@@ -9,6 +9,10 @@ import * as authService from '../services/auth.service.js';
 import { successResponse, errorResponse } from '../utils/response.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { validate } from '../middleware/validate.js';
+import {
+  setCsrfCookie,
+  clearCsrfCookie,
+} from '../middleware/csrf.js';
 import logger from '../config/logger.js';
 import config from '../config/env.js';
 
@@ -39,7 +43,17 @@ function getRefreshCookieOptions() {
     sameSite: config.isProduction ? 'strict' : 'lax',
     maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days in ms
     path: '/',
+    signed: true,
   };
+}
+
+function clearRefreshCookie(res) {
+  res.clearCookie(REFRESH_COOKIE_NAME, {
+    httpOnly: true,
+    secure: config.isProduction,
+    sameSite: config.isProduction ? 'strict' : 'lax',
+    path: '/',
+  });
 }
 
 // ── Handlers ───────────────────────────────────────────────────────────────
@@ -54,6 +68,7 @@ export const register = [
     const { user, accessToken, refreshToken } = await authService.registerUser(name, email, password);
 
     res.cookie(REFRESH_COOKIE_NAME, refreshToken, getRefreshCookieOptions());
+    setCsrfCookie(res);
 
     return successResponse(
       res,
@@ -74,6 +89,7 @@ export const login = [
     const { user, accessToken, refreshToken } = await authService.loginUser(email, password);
 
     res.cookie(REFRESH_COOKIE_NAME, refreshToken, getRefreshCookieOptions());
+    setCsrfCookie(res);
 
     return successResponse(res, { user, accessToken }, 'Login successful.');
   }),
@@ -84,7 +100,7 @@ export const login = [
  * Reads refresh token from HttpOnly cookie.
  */
 export const refresh = asyncHandler(async (req, res) => {
-  const token = req.cookies?.[REFRESH_COOKIE_NAME];
+  const token = req.signedCookies?.[REFRESH_COOKIE_NAME];
 
   if (!token) {
     return errorResponse(res, 'Refresh token not found. Please log in again.', 401);
@@ -93,6 +109,7 @@ export const refresh = asyncHandler(async (req, res) => {
   const { accessToken, refreshToken: newRefreshToken } = await authService.refreshTokens(token);
 
   res.cookie(REFRESH_COOKIE_NAME, newRefreshToken, getRefreshCookieOptions());
+  setCsrfCookie(res);
 
   return successResponse(res, { accessToken }, 'Token refreshed successfully.');
 });
@@ -102,11 +119,12 @@ export const refresh = asyncHandler(async (req, res) => {
  * Reads refresh token from cookie, revokes it, clears the cookie.
  */
 export const logout = asyncHandler(async (req, res) => {
-  const token = req.cookies?.[REFRESH_COOKIE_NAME];
+  const token = req.signedCookies?.[REFRESH_COOKIE_NAME];
 
   await authService.logoutUser(token);
 
-  res.clearCookie(REFRESH_COOKIE_NAME, { path: '/' });
+  clearRefreshCookie(res);
+  clearCsrfCookie(res);
 
   return successResponse(res, null, 'Logged out successfully.');
 });

@@ -10,7 +10,9 @@ import { getRoom, getRoomCount } from '../src/websocket/rooms.js';
 import {
   MAX_YJS_UPDATE_BYTES,
   YJS_UPDATE_RATE_MAX,
+  SAVE_RATE_MAX,
 } from '../src/websocket/handlers/collaboration.handler.js';
+import { CURSOR_RATE_MAX } from '../src/websocket/handlers/presence.handler.js';
 import {
   createTestUser,
   createTestDocument,
@@ -656,6 +658,127 @@ describe('WebSocket write authorization', () => {
       const { message } = await errorPromise;
       expect(message).toMatch(/too many/i);
     } finally {
+      editorClient.disconnect();
+    }
+  }, 15000);
+
+  it('rate-limits manual save requests', async () => {
+    const { user: owner, token } = await createTestUser({
+      email: 'ws-save-rate@test.com',
+    });
+    const doc = await createTestDocument(owner.id);
+    const client = await connectClient(token);
+
+    try {
+      await joinDocument(client, doc.id);
+
+      const errorPromise = waitForEvent(client, 'error', 5000);
+      for (let i = 0; i <= SAVE_RATE_MAX; i += 1) {
+        client.emit('document-save', { docId: doc.id });
+      }
+
+      const { message } = await errorPromise;
+      expect(message).toMatch(/too many save/i);
+    } finally {
+      client.disconnect();
+    }
+  }, 15000);
+});
+
+describe('WebSocket presence authorization and limits', () => {
+  async function setupPresencePair() {
+    const { user: owner, token: ownerToken } = await createTestUser({
+      email: 'ws-presence-owner@test.com',
+    });
+    const { user: editor, token: editorToken } = await createTestUser({
+      email: 'ws-presence-editor@test.com',
+    });
+    const doc = await createTestDocument(owner.id);
+    await addDocumentMember(doc.id, editor.id, 'EDITOR');
+
+    const ownerClient = await connectClient(ownerToken);
+    const editorClient = await connectClient(editorToken);
+
+    await joinDocument(ownerClient, doc.id);
+    await joinDocument(editorClient, doc.id);
+
+    return { doc, ownerClient, editorClient, editor };
+  }
+
+  it('drops presence from a socket that has not joined the document', async () => {
+    const { user: owner, token: ownerToken } = await createTestUser({
+      email: 'ws-presence-unjoined-owner@test.com',
+    });
+    const { token: outsiderToken } = await createTestUser({
+      email: 'ws-presence-outsider@test.com',
+    });
+    const doc = await createTestDocument(owner.id);
+
+    const ownerClient = await connectClient(ownerToken);
+    const outsiderClient = await connectClient(outsiderToken);
+
+    try {
+      await joinDocument(ownerClient, doc.id);
+
+      const noEvent = expectNoEvent(ownerClient, 'cursor-update', 500);
+      outsiderClient.emit('cursor-update', {
+        docId: doc.id,
+        cursor: { anchor: 1, head: 1, color: '#123456' },
+      });
+
+      await noEvent;
+    } finally {
+      ownerClient.disconnect();
+      outsiderClient.disconnect();
+    }
+  }, 15000);
+
+  it('relays sanitized awareness to the document room', async () => {
+    const { doc, ownerClient, editorClient, editor } = await setupPresencePair();
+
+    try {
+      const eventPromise = waitForEvent(ownerClient, 'awareness-update', 3000);
+      editorClient.emit('awareness-update', {
+        docId: doc.id,
+        awareness: {
+          color: 'javascript:alert(1)',
+          cursor: { anchor: 1.9, head: 2 },
+          selection: { anchor: -5, head: 2 },
+          status: 'hacked',
+          extra: 'must-not-be-relayed',
+        },
+      });
+
+      const payload = await eventPromise;
+      expect(payload.userId).toBe(editor.id);
+      expect(payload.color).toBeUndefined();
+      expect(payload.cursor).toEqual({ anchor: 1, head: 2 });
+      expect(payload.selection).toBeNull();
+      expect(payload.status).toBe('active');
+      expect(payload).not.toHaveProperty('extra');
+    } finally {
+      ownerClient.disconnect();
+      editorClient.disconnect();
+    }
+  }, 15000);
+
+  it('rate-limits cursor updates', async () => {
+    const { doc, ownerClient, editorClient } = await setupPresencePair();
+
+    try {
+      const errorPromise = waitForEvent(editorClient, 'error', 5000);
+      for (let i = 0; i <= CURSOR_RATE_MAX; i += 1) {
+        editorClient.emit('cursor-update', {
+          docId: doc.id,
+          cursor: { anchor: i, head: i, color: '#123456' },
+        });
+      }
+
+      const { code, message } = await errorPromise;
+      expect(code).toBe('RATE_LIMITED');
+      expect(message).toMatch(/presence/i);
+    } finally {
+      ownerClient.disconnect();
       editorClient.disconnect();
     }
   }, 15000);

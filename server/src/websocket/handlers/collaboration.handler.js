@@ -44,6 +44,14 @@ export const MAX_YJS_UPDATE_BYTES = 1024 * 1024; // 1 MiB
 export const YJS_UPDATE_RATE_WINDOW_MS = 5000;
 /** Maximum yjs-update events per socket per window. */
 export const YJS_UPDATE_RATE_MAX = 100;
+/** Sliding rate-limit window for document-save events. */
+export const SAVE_RATE_WINDOW_MS = 10000;
+/** Maximum manual saves per socket per window. */
+export const SAVE_RATE_MAX = 10;
+/** Sliding rate-limit window for join-document attempts. */
+export const JOIN_RATE_WINDOW_MS = 10000;
+/** Maximum join-document attempts per socket per window. */
+export const JOIN_RATE_MAX = 20;
 
 /**
  * Emit a structured collaboration error to a socket.
@@ -115,33 +123,70 @@ function authorizeWrite(socket, docId, actionLabel) {
 }
 
 /**
+ * Per-socket sliding-window rate limit.
+ * @param {import('socket.io').Socket} socket
+ * @param {string} key
+ * @param {{ max: number, windowMs: number, message: string }} options
+ * @returns {boolean} true when the event is allowed
+ */
+function checkRate(socket, key, { max, windowMs, message }) {
+  const now = Date.now();
+  let rate = socket.data[key];
+
+  if (!rate || now - rate.windowStart >= windowMs) {
+    rate = { windowStart: now, count: 0, warned: false };
+  }
+
+  rate.count += 1;
+  socket.data[key] = rate;
+
+  if (rate.count <= max) return true;
+
+  if (!rate.warned) {
+    rate.warned = true;
+    emitError(socket, 'RATE_LIMITED', message);
+  }
+
+  return false;
+}
+
+/**
  * Per-socket sliding-window rate limit for yjs-update.
  * @param {import('socket.io').Socket} socket
  * @returns {boolean} true when the update is allowed
  */
 function checkUpdateRate(socket) {
-  const now = Date.now();
-  let rate = socket.data.yjsUpdateRate;
+  return checkRate(socket, 'yjsUpdateRate', {
+    max: YJS_UPDATE_RATE_MAX,
+    windowMs: YJS_UPDATE_RATE_WINDOW_MS,
+    message: 'Too many document updates. Please slow down.',
+  });
+}
 
-  if (!rate || now - rate.windowStart >= YJS_UPDATE_RATE_WINDOW_MS) {
-    rate = { windowStart: now, count: 0, warned: false };
-  }
+/**
+ * Per-socket rate limit for manual save triggers.
+ * @param {import('socket.io').Socket} socket
+ * @returns {boolean} true when the save is allowed
+ */
+function checkSaveRate(socket) {
+  return checkRate(socket, 'documentSaveRate', {
+    max: SAVE_RATE_MAX,
+    windowMs: SAVE_RATE_WINDOW_MS,
+    message: 'Too many save requests. Please slow down.',
+  });
+}
 
-  rate.count += 1;
-  socket.data.yjsUpdateRate = rate;
-
-  if (rate.count <= YJS_UPDATE_RATE_MAX) return true;
-
-  if (!rate.warned) {
-    rate.warned = true;
-    emitError(
-      socket,
-      'RATE_LIMITED',
-      'Too many document updates. Please slow down.',
-    );
-  }
-
-  return false;
+/**
+ * Per-socket rate limit for join attempts, before any database work.
+ * @param {import('socket.io').Socket} socket
+ * @returns {boolean} true when the join is allowed
+ */
+function checkJoinRate(socket) {
+  return checkRate(socket, 'documentJoinRate', {
+    max: JOIN_RATE_MAX,
+    windowMs: JOIN_RATE_WINDOW_MS,
+    message: 'Too many document join attempts. Please slow down.',
+  });
 }
 
 /**
@@ -200,6 +245,8 @@ export function registerCollaborationHandlers(socket, io) {
         emitError(socket, 'INVALID_DOCUMENT_ID', 'Invalid document ID.');
         return;
       }
+
+      if (!checkJoinRate(socket)) return;
 
       let clientStateVector = null;
       if (
@@ -358,6 +405,8 @@ export function registerCollaborationHandlers(socket, io) {
       const { docId } = payload && typeof payload === 'object' ? payload : {};
       const role = authorizeWrite(socket, docId, 'save');
       if (!role) return;
+
+      if (!checkSaveRate(socket)) return;
 
       const saved = await flushRoom(docId, user.id);
       if (!saved) {

@@ -2,8 +2,11 @@ import { io, Socket } from 'socket.io-client';
 import { useAuthStore } from '@/store/authStore';
 import { authService } from './auth.service';
 
+const configuredSocketUrl =
+  import.meta.env.VITE_WS_URL || import.meta.env.VITE_API_URL;
+
 const SOCKET_URL =
-  import.meta.env.VITE_API_URL || 'http://localhost:5000';
+  configuredSocketUrl || (import.meta.env.DEV ? 'http://localhost:5000' : undefined);
 
 let socket: Socket | null = null;
 let authRefreshAttempted = false;

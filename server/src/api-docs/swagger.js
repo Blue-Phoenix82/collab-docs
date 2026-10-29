@@ -291,6 +291,17 @@ const options = {
         post: {
           tags: ['Auth'],
           summary: 'Refresh access token using the HttpOnly refresh cookie',
+          description:
+            'Requires the signed refreshToken cookie and a matching X-CSRF-Token header (double-submit CSRF).',
+          parameters: [
+            {
+              in: 'header',
+              name: 'X-CSRF-Token',
+              required: true,
+              schema: { type: 'string' },
+              description: 'Value of the readable csrfToken cookie.',
+            },
+          ],
           responses: {
             200: {
               description: 'New access token issued. New refresh token set in cookie.',
@@ -311,6 +322,8 @@ const options = {
               },
             },
             401: { $ref: '#/components/responses/Unauthorized' },
+            403: { description: 'Missing or invalid CSRF token.' },
+            429: { $ref: '#/components/responses/TooManyRequests' },
           },
         },
       },
@@ -318,8 +331,21 @@ const options = {
         post: {
           tags: ['Auth'],
           summary: 'Logout — revoke refresh token and clear cookie',
+          description:
+            'Requires the signed refreshToken cookie and a matching X-CSRF-Token header (double-submit CSRF).',
+          parameters: [
+            {
+              in: 'header',
+              name: 'X-CSRF-Token',
+              required: true,
+              schema: { type: 'string' },
+              description: 'Value of the readable csrfToken cookie.',
+            },
+          ],
           responses: {
             200: { description: 'Logged out successfully.' },
+            403: { description: 'Missing or invalid CSRF token.' },
+            429: { $ref: '#/components/responses/TooManyRequests' },
           },
         },
       },

@@ -7,40 +7,38 @@
 import { Router } from 'express';
 import { register, login, refresh, logout, getMe } from '../controllers/auth.controller.js';
 import { authenticate } from '../middleware/authenticate.js';
+import { requireCsrf } from '../middleware/csrf.js';
 import { authLimiter } from '../middleware/rateLimiter.js';
 
 const router = Router();
-
-// Apply strict rate limiting to all auth routes
-router.use(authLimiter);
 
 /**
  * @route   POST /api/auth/register
  * @desc    Register a new user account
  * @access  Public
  */
-router.post('/register', register);
+router.post('/register', authLimiter, register);
 
 /**
  * @route   POST /api/auth/login
  * @desc    Authenticate user and return tokens
  * @access  Public
  */
-router.post('/login', login);
+router.post('/login', authLimiter, login);
 
 /**
  * @route   POST /api/auth/refresh
  * @desc    Issue new access/refresh token pair using the HttpOnly cookie
- * @access  Public (uses refresh token cookie)
+ * @access  Public (uses refresh token cookie + CSRF double-submit token)
  */
-router.post('/refresh', refresh);
+router.post('/refresh', authLimiter, requireCsrf, refresh);
 
 /**
  * @route   POST /api/auth/logout
- * @desc    Revoke refresh token and clear cookie
- * @access  Public (uses refresh token cookie)
+ * @desc    Revoke refresh token and clear cookies
+ * @access  Public (uses refresh token cookie + CSRF double-submit token)
  */
-router.post('/logout', logout);
+router.post('/logout', authLimiter, requireCsrf, logout);
 
 /**
  * @route   GET /api/auth/me

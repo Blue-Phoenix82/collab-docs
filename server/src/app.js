@@ -14,6 +14,7 @@ import morgan from 'morgan';
 import swaggerUi from 'swagger-ui-express';
 
 import config from './config/env.js';
+import prisma from './config/database.js';
 import logger from './config/logger.js';
 import { swaggerSpec } from './api-docs/swagger.js';
 import { initializeWebSocket } from './websocket/index.js';
@@ -29,6 +30,11 @@ import revisionRoutes from './routes/revision.routes.js';
 const app = express();
 const httpServer = http.createServer(app);
 
+// Behind nginx/Docker, rate limiting needs the real client IP.
+if (config.trustProxy !== false) {
+  app.set('trust proxy', config.trustProxy);
+}
+
 // ── Security Middleware ───────────────────────────────────────────────────────
 app.use(
   helmet({
@@ -38,16 +44,17 @@ app.use(
 
 app.use(
   cors({
-    origin: config.clientOrigin,
+    origin: config.clientOrigins,
     credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token'],
+    optionsSuccessStatus: 204,
   }),
 );
 
 // ── Body Parsing ──────────────────────────────────────────────────────────────
 app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 app.use(cookieParser(config.cookieSecret));
 
 // ── HTTP Logging ──────────────────────────────────────────────────────────────
@@ -70,8 +77,30 @@ app.get('/health', (_req, res) => {
     success: true,
     message: 'Server is healthy.',
     timestamp: new Date().toISOString(),
+    uptimeSeconds: Math.floor(process.uptime()),
     environment: config.nodeEnv,
   });
+});
+
+// Readiness includes the dependency the server cannot serve without.
+app.get('/health/ready', async (_req, res) => {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    return res.status(200).json({
+      success: true,
+      message: 'Server is ready.',
+      timestamp: new Date().toISOString(),
+      checks: { database: 'up' },
+    });
+  } catch (err) {
+    logger.error('Readiness check failed', { error: err.message });
+    return res.status(503).json({
+      success: false,
+      message: 'Server is not ready.',
+      timestamp: new Date().toISOString(),
+      checks: { database: 'down' },
+    });
+  }
 });
 
 // ── API Routes ────────────────────────────────────────────────────────────────

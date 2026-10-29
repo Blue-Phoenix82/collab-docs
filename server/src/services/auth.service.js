@@ -5,7 +5,7 @@
  */
 
 import prisma from '../config/database.js';
-import { hashPassword, comparePassword } from '../utils/hash.js';
+import { hashPassword, comparePassword, hashRefreshToken } from '../utils/hash.js';
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../utils/jwt.js';
 import { AppError } from '../utils/AppError.js';
 import logger from '../config/logger.js';
@@ -89,9 +89,10 @@ export async function refreshTokens(refreshToken) {
     throw new AppError('Invalid or expired refresh token.', 401);
   }
 
-  // Check token exists in DB and is not revoked
+  // Check token exists in DB and is not revoked. Only the hash is stored.
+  const tokenHash = hashRefreshToken(refreshToken);
   const storedToken = await prisma.refreshToken.findUnique({
-    where: { token: refreshToken },
+    where: { tokenHash },
     include: { user: { select: { id: true, name: true, email: true } } },
   });
 
@@ -103,11 +104,16 @@ export async function refreshTokens(refreshToken) {
     throw new AppError('Refresh token has expired.', 401);
   }
 
-  // Revoke old token
-  await prisma.refreshToken.update({
-    where: { id: storedToken.id },
+  // Revoke the old token atomically. If another request already rotated it,
+  // this update matches zero rows and the replay is rejected.
+  const revoked = await prisma.refreshToken.updateMany({
+    where: { id: storedToken.id, revoked: false },
     data: { revoked: true },
   });
+
+  if (revoked.count !== 1) {
+    throw new AppError('Refresh token has been revoked.', 401);
+  }
 
   // Issue new tokens
   const { user } = storedToken;
@@ -130,8 +136,9 @@ export async function logoutUser(refreshToken) {
   if (!refreshToken) return;
 
   try {
+    const tokenHash = hashRefreshToken(refreshToken);
     await prisma.refreshToken.updateMany({
-      where: { token: refreshToken, revoked: false },
+      where: { tokenHash, revoked: false },
       data: { revoked: true },
     });
     logger.info('User logged out — refresh token revoked');
@@ -149,9 +156,10 @@ export async function logoutUser(refreshToken) {
 async function _storeRefreshToken(userId, token) {
   // Calculate expiry from JWT (7 days default)
   const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+  const tokenHash = hashRefreshToken(token);
 
   await prisma.refreshToken.create({
-    data: { userId, token, expiresAt },
+    data: { userId, tokenHash, expiresAt },
   });
 
   // Clean up old revoked tokens for this user (keep DB tidy)

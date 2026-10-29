@@ -105,7 +105,8 @@ model DocumentRevision {
 
 model RefreshToken {
   id        String   @id @default(uuid())
-  token     String   @unique
+  // HMAC-SHA256 hash of the refresh JWT. The raw token is never stored.
+  tokenHash String   @unique @map("token")
   userId    String   @map("user_id")
   expiresAt DateTime @map("expires_at") @db.Timestamptz
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
@@ -114,6 +115,6 @@ model RefreshToken {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@map("refresh_tokens")
-  @@index([token])
+  @@index([tokenHash])
   @@index([userId])
 }

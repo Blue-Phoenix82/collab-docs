@@ -283,13 +283,53 @@ Copy `.env.example` to `.env` and configure:
 | Variable | Description | Example |
 |----------|-------------|---------|
 | `DATABASE_URL` | PostgreSQL connection string | `postgresql://postgres:pass@localhost:5432/collab_docs` |
-| `JWT_ACCESS_SECRET` | JWT signing secret (32+ chars) | random string |
-| `JWT_REFRESH_SECRET` | Refresh token secret (32+ chars) | different random string |
+| `TEST_DATABASE_URL` | Isolated database used by tests; must differ from `DATABASE_URL` | `.../collab_docs_test` |
+| `JWT_ACCESS_SECRET` | Access-token signing secret (32+ chars, unique) | random string |
+| `JWT_REFRESH_SECRET` | Refresh-token signing secret (32+ chars, unique) | different random string |
 | `JWT_ACCESS_EXPIRY` | Access token lifetime | `15m` |
 | `JWT_REFRESH_EXPIRY` | Refresh token lifetime | `7d` |
+| `COOKIE_SECRET` | Signs the HttpOnly refresh cookie (required in production) | random string |
 | `PORT` | Server port | `5000` |
-| `CLIENT_ORIGIN` | CORS allowed origin | `http://localhost:5173` |
+| `CLIENT_ORIGIN` | Allowed browser origin(s), comma-separated | `http://localhost:5173` |
+| `TRUST_PROXY` | Express trust-proxy hops; set to `1` behind one reverse proxy | `1` |
+| `RATE_LIMIT_MAX` | General API requests per IP per window | `1000` |
+| `AUTH_RATE_LIMIT_MAX` | Auth requests per IP per window | `20` |
 | `NODE_ENV` | Environment | `development` |
+
+### Production configuration rules
+
+The server validates configuration at startup and exits instead of running with
+unsafe defaults:
+
+- `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, and `COOKIE_SECRET` must be
+  explicitly provided, at least 32 characters, and must not contain known
+  placeholders such as `change-me`.
+- The access and refresh secrets must be different.
+- `CLIENT_ORIGIN` must be a bare `http`/`https` origin. Wildcards are rejected;
+  multiple origins may be comma-separated.
+- `COOKIE_SECRET` is mandatory when `NODE_ENV=production`.
+
+Generate secrets with:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
+```
+
+### Security and operations notes
+
+- Refresh tokens are stored as keyed HMAC-SHA256 hashes, never as raw JWTs.
+  Deploying this change invalidates sessions created by earlier versions, so
+  users must log in again once.
+- The refresh cookie is HttpOnly and signed. `/api/auth/refresh` and
+  `/api/auth/logout` additionally require a double-submit CSRF token: the
+  readable `csrfToken` cookie must match the `X-CSRF-Token` header.
+- The general API limit is intentionally generous because normal editing also
+  performs document reads and metadata updates. Auth endpoints use a separate,
+  stricter limit.
+- WebSocket events have payload bounds and per-socket rate limits for joins,
+  updates, saves, cursors, and awareness updates.
+- `GET /health` is a liveness probe. `GET /health/ready` checks the database
+  with `SELECT 1` and returns `503` when it is unavailable.
 
 ---
 
@@ -298,10 +338,12 @@ Copy `.env.example` to `.env` and configure:
 ```bash
 # Copy and configure environment
 cp .env.example .env
-# Edit POSTGRES_PASSWORD and all secrets in .env
+# Edit POSTGRES_PASSWORD, JWT secrets, COOKIE_SECRET, and CLIENT_ORIGIN.
+# CLIENT_ORIGIN must include the URL used in the browser (http://localhost
+# for the bundled nginx frontend, http://localhost:5173 for Vite dev).
 
 # Build and start all services
-docker-compose up --build
+docker compose up --build
 
 # Services:
 #   Frontend  → http://localhost:80
@@ -309,12 +351,25 @@ docker-compose up --build
 #   Postgres  → localhost:5432
 ```
 
+Both images build from the repository root so they can use the workspace
+lockfile. The server container applies pending Prisma migrations with
+`prisma migrate deploy` before starting, so a fresh host gets a complete
+schema. The client is built for same-origin API and Socket.IO requests; nginx
+proxies `/api` and `/socket.io` to the server container. Set the
+`VITE_API_URL`/`VITE_WS_URL` build args only when the API lives on a different
+origin.
+
+For an external deployment, terminate TLS in front of the client and set
+`CLIENT_ORIGIN` to the public HTTPS origin. Set `TRUST_PROXY` to the number of
+proxies in front of Express so rate limiting sees real client IPs.
+
 ---
 
 ## 🧪 Testing
 
 ```bash
-# Backend tests (Jest + Supertest)
+# Backend tests require an isolated PostgreSQL database.
+# Set TEST_DATABASE_URL in server/.env or the environment first.
 cd server
 npm test
 
@@ -327,10 +382,13 @@ npm run type-check
 ```
 
 Test coverage includes:
-- Authentication (register, login, invalid credentials, protected routes)
+- Authentication (register, login, refresh rotation, CSRF enforcement, hashed
+  refresh tokens, invalid credentials, protected routes)
 - Document CRUD
 - Role-based permission enforcement
-- Socket.IO collaboration
+- Socket.IO collaboration, payload limits, and rate limits
+- Health and readiness endpoints
+- Production environment validation
 
 ---
 

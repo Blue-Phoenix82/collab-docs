@@ -6,7 +6,10 @@
 
 import { Server } from 'socket.io';
 import { verifyAccessToken } from '../utils/jwt.js';
-import { registerCollaborationHandlers } from './handlers/collaboration.handler.js';
+import {
+  registerCollaborationHandlers,
+  MAX_YJS_UPDATE_BYTES,
+} from './handlers/collaboration.handler.js';
 import { registerPresenceHandlers } from './handlers/presence.handler.js';
 import { collaborationEvents } from '../services/collaboration-persistence.service.js';
 import logger from '../config/logger.js';
@@ -20,11 +23,13 @@ import config from '../config/env.js';
 export function initializeWebSocket(httpServer) {
   const io = new Server(httpServer, {
     cors: {
-      origin: config.clientOrigin,
+      origin: config.clientOrigins,
       methods: ['GET', 'POST'],
       credentials: true,
     },
     transports: ['websocket', 'polling'],
+    // Reject oversized frames before they are buffered or parsed.
+    maxHttpBufferSize: MAX_YJS_UPDATE_BYTES,
     pingTimeout: 30000,
     pingInterval: 10000,
   });

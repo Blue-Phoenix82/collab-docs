@@ -5,7 +5,50 @@
 
 import request from 'supertest';
 import { app } from '../src/app.js';
-import { createTestUser } from './setup.js';
+import { hashRefreshToken } from '../src/utils/hash.js';
+import { createTestUser, prisma } from './setup.js';
+
+/**
+ * Return the raw Set-Cookie headers from a response.
+ * @param {import('supertest').Response} res
+ * @returns {string[]}
+ */
+function getSetCookies(res) {
+  return res.headers['set-cookie'] ?? [];
+}
+
+/**
+ * Read a cookie value from Set-Cookie headers.
+ * @param {string[]} setCookies
+ * @param {string} name
+ * @returns {string | undefined}
+ */
+function getCookieValue(setCookies, name) {
+  const header = setCookies.find((cookie) => cookie.startsWith(`${name}=`));
+  if (!header) return undefined;
+  return decodeURIComponent(header.slice(name.length + 1).split(';')[0]);
+}
+
+/**
+ * Build a Cookie request header from Set-Cookie headers.
+ * @param {string[]} setCookies
+ * @returns {string}
+ */
+function toCookieHeader(setCookies) {
+  return setCookies.map((cookie) => cookie.split(';')[0]).join('; ');
+}
+
+/**
+ * Extract the raw JWT from a signed cookie value (`s:<jwt>.<signature>`).
+ * @param {string | undefined} signedValue
+ * @returns {string}
+ */
+function unsignCookieValue(signedValue) {
+  if (!signedValue || !signedValue.startsWith('s:')) {
+    throw new Error(`Expected a signed cookie, got: ${signedValue}`);
+  }
+  return signedValue.slice(2, signedValue.lastIndexOf('.'));
+}
 
 describe('POST /api/auth/register', () => {
   const validPayload = {
@@ -22,8 +65,10 @@ describe('POST /api/auth/register', () => {
     expect(res.body.data.user.email).toBe('alice@example.com');
     expect(res.body.data.user).not.toHaveProperty('passwordHash');
     expect(res.body.data.accessToken).toBeDefined();
-    // Refresh token should be set as cookie
-    expect(res.headers['set-cookie']).toBeDefined();
+    // Refresh and CSRF tokens should be set as cookies
+    const cookies = getSetCookies(res);
+    expect(getCookieValue(cookies, 'refreshToken')).toBeDefined();
+    expect(getCookieValue(cookies, 'csrfToken')).toMatch(/^[a-f0-9]{64}$/);
   });
 
   it('returns 409 for duplicate email', async () => {
@@ -77,7 +122,9 @@ describe('POST /api/auth/login', () => {
     expect(res.body.success).toBe(true);
     expect(res.body.data.accessToken).toBeDefined();
     expect(res.body.data.user.email).toBe('login-test@example.com');
-    expect(res.headers['set-cookie']).toBeDefined();
+    const cookies = getSetCookies(res);
+    expect(getCookieValue(cookies, 'refreshToken')).toBeDefined();
+    expect(getCookieValue(cookies, 'csrfToken')).toMatch(/^[a-f0-9]{64}$/);
   });
 
   it('returns 401 for wrong password', async () => {
@@ -143,50 +190,137 @@ describe('GET /api/auth/me', () => {
 });
 
 describe('POST /api/auth/refresh', () => {
-  it('issues new tokens with valid refresh cookie', async () => {
-    // Login to get a refresh token cookie
-    const { password } = await createTestUser({
-      email: 'refresh-test@example.com',
-      password: 'RefreshPass123',
-    });
-
+  async function loginAndGetCookies(email = 'refresh-test@example.com') {
+    const { password } = await createTestUser({ email, password: 'RefreshPass123' });
     const loginRes = await request(app)
       .post('/api/auth/login')
-      .send({ email: 'refresh-test@example.com', password });
+      .send({ email, password });
 
-    const cookies = loginRes.headers['set-cookie'];
+    return getSetCookies(loginRes);
+  }
+
+  it('issues new tokens with a valid refresh cookie and CSRF header', async () => {
+    const cookies = await loginAndGetCookies();
+    const csrfToken = getCookieValue(cookies, 'csrfToken');
 
     const res = await request(app)
       .post('/api/auth/refresh')
-      .set('Cookie', cookies);
+      .set('Cookie', toCookieHeader(cookies))
+      .set('X-CSRF-Token', csrfToken);
 
     expect(res.status).toBe(200);
     expect(res.body.data.accessToken).toBeDefined();
+    // Refresh and CSRF tokens rotate on every refresh.
+    const rotatedCookies = getSetCookies(res);
+    expect(getCookieValue(rotatedCookies, 'refreshToken')).toBeDefined();
+    expect(getCookieValue(rotatedCookies, 'csrfToken')).not.toBe(csrfToken);
   });
 
-  it('returns 401 without refresh cookie', async () => {
+  it('rejects a refresh request without a CSRF header', async () => {
+    const cookies = await loginAndGetCookies();
+
+    const res = await request(app)
+      .post('/api/auth/refresh')
+      .set('Cookie', toCookieHeader(cookies));
+
+    expect(res.status).toBe(403);
+    expect(res.body.success).toBe(false);
+  });
+
+  it('rejects a refresh request with a mismatched CSRF token', async () => {
+    const cookies = await loginAndGetCookies();
+
+    const res = await request(app)
+      .post('/api/auth/refresh')
+      .set('Cookie', toCookieHeader(cookies))
+      .set('X-CSRF-Token', 'f'.repeat(64));
+
+    expect(res.status).toBe(403);
+    expect(res.body.success).toBe(false);
+  });
+
+  it('rejects a replayed refresh token after rotation', async () => {
+    const cookies = await loginAndGetCookies();
+    const csrfToken = getCookieValue(cookies, 'csrfToken');
+
+    const first = await request(app)
+      .post('/api/auth/refresh')
+      .set('Cookie', toCookieHeader(cookies))
+      .set('X-CSRF-Token', csrfToken);
+    expect(first.status).toBe(200);
+
+    const replay = await request(app)
+      .post('/api/auth/refresh')
+      .set('Cookie', toCookieHeader(cookies))
+      .set('X-CSRF-Token', csrfToken);
+
+    expect(replay.status).toBe(401);
+  });
+
+  it('returns 403 without refresh cookie (CSRF check runs first)', async () => {
     const res = await request(app).post('/api/auth/refresh');
-    expect(res.status).toBe(401);
+    expect(res.status).toBe(403);
+  });
+
+  it('stores only a keyed hash of the refresh token', async () => {
+    const cookies = await loginAndGetCookies('refresh-hash@example.com');
+    const rawToken = unsignCookieValue(getCookieValue(cookies, 'refreshToken'));
+
+    const stored = await prisma.refreshToken.findFirst({
+      where: { user: { email: 'refresh-hash@example.com' } },
+    });
+
+    expect(stored).not.toBeNull();
+    expect(stored.tokenHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(stored.tokenHash).not.toBe(rawToken);
+    expect(stored.tokenHash).toBe(hashRefreshToken(rawToken));
   });
 });
 
 describe('POST /api/auth/logout', () => {
-  it('clears the refresh token cookie', async () => {
-    const { password } = await createTestUser({ email: 'logout-test@example.com', password: 'LogoutPass123' });
+  it('clears both auth cookies and revokes the refresh token', async () => {
+    const { password } = await createTestUser({
+      email: 'logout-test@example.com',
+      password: 'LogoutPass123',
+    });
     const loginRes = await request(app)
       .post('/api/auth/login')
       .send({ email: 'logout-test@example.com', password });
 
-    const cookies = loginRes.headers['set-cookie'];
+    const cookies = getSetCookies(loginRes);
+    const csrfToken = getCookieValue(cookies, 'csrfToken');
 
     const res = await request(app)
       .post('/api/auth/logout')
-      .set('Cookie', cookies);
+      .set('Cookie', toCookieHeader(cookies))
+      .set('X-CSRF-Token', csrfToken);
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
-    // Cookie should be cleared (maxAge=0 or expires in past)
-    const setCookieHeader = res.headers['set-cookie']?.[0] ?? '';
-    expect(setCookieHeader).toMatch(/refreshToken/);
+
+    const clearedCookies = getSetCookies(res);
+    expect(clearedCookies.some((cookie) => /^refreshToken=;/.test(cookie))).toBe(true);
+    expect(clearedCookies.some((cookie) => /^csrfToken=;/.test(cookie))).toBe(true);
+
+    const stored = await prisma.refreshToken.findFirst({
+      where: { user: { email: 'logout-test@example.com' } },
+    });
+    expect(stored.revoked).toBe(true);
+  });
+
+  it('rejects logout without a CSRF header', async () => {
+    const { password } = await createTestUser({
+      email: 'logout-csrf@example.com',
+      password: 'LogoutPass123',
+    });
+    const loginRes = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'logout-csrf@example.com', password });
+
+    const res = await request(app)
+      .post('/api/auth/logout')
+      .set('Cookie', toCookieHeader(getSetCookies(loginRes)));
+
+    expect(res.status).toBe(403);
   });
 });

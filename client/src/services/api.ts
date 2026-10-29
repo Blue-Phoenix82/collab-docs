@@ -1,7 +1,29 @@
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import { useAuthStore } from '@/store/authStore';
 
-const BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+const BASE_URL =
+  import.meta.env.VITE_API_URL ??
+  (import.meta.env.DEV ? 'http://localhost:5000' : '');
+
+/**
+ * Read a non-HttpOnly cookie. The CSRF token is intentionally readable so it
+ * can be echoed in the request header (double-submit pattern).
+ */
+function readCookie(name: string): string | undefined {
+  const prefix = `${name}=`;
+  const match = document.cookie
+    .split('; ')
+    .find((row) => row.startsWith(prefix));
+  return match ? decodeURIComponent(match.slice(prefix.length)) : undefined;
+}
+
+export function getCsrfToken(): string | undefined {
+  return readCookie('csrfToken');
+}
+
+function isCsrfProtectedAuthEndpoint(url: string | undefined): boolean {
+  return /\/api\/auth\/(refresh|logout)(?:\?|$)/.test(url ?? '');
+}
 
 export const api = axios.create({
   baseURL: BASE_URL,
@@ -18,6 +40,14 @@ api.interceptors.request.use(
     if (token && config.headers) {
       config.headers.Authorization = `Bearer ${token}`;
     }
+
+    if (isCsrfProtectedAuthEndpoint(config.url)) {
+      const csrfToken = getCsrfToken();
+      if (csrfToken) {
+        config.headers['X-CSRF-Token'] = csrfToken;
+      }
+    }
+
     return config;
   },
   (error) => Promise.reject(error)
@@ -86,10 +116,16 @@ api.interceptors.response.use(
     isRefreshing = true;
 
     try {
+      const csrfToken = getCsrfToken();
       const { data } = await axios.post(
         `${BASE_URL}/api/auth/refresh`,
         {},
-        { withCredentials: true }
+        {
+          withCredentials: true,
+          headers: {
+            ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
+          },
+        }
       );
 
       const newToken: string | undefined =

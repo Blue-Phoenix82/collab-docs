@@ -2,7 +2,7 @@
 
 Date: 2026-10-29
 Repository: `C:\MultiUser Doc SYS`
-Status: Phase 0 complete (commit `024fff1`); Phase 1a complete (commit `a11ed80`); Phase 1b/1c implementation complete (commit `380afe3`); Phase 2 implementation complete (commit `0c95908`); Phase 3 implementation complete (commit `2543d37`). Integration tests are written but not yet executed because no test database is available.
+Status: Phase 0 complete (commit `024fff1`); Phase 1a complete (commit `a11ed80`); Phase 1b/1c implementation complete (commit `380afe3`); Phase 2 implementation complete (commit `0c95908`); Phase 3 implementation complete (commit `2543d37`); Phase 4 implementation complete (commit pending in this session). Integration tests are written but not yet executed because no test database is available.
 
 ## Bottom line
 
@@ -660,4 +660,82 @@ Next session:
 - S5: security and operations hardening (Phase 4).
 - First task: reject placeholder secrets in production, hash refresh tokens at rest, add CSRF protection for cookie-based endpoints, and tune autosave/socket rate limits. Then verify migrations, production CORS, health/readiness checks, Docker, and CI.
 - Read: `server/src/config/env.js`, `server/src/services/auth.service.js`, `server/src/middleware/rateLimiter.js`, `server/src/websocket/handlers/collaboration.handler.js`, `server/prisma/migrations/**`, `Dockerfile`/`docker-compose.yml` if present, and `.github/workflows/**` if present.
+
+### Session log — S5 — 2026-10-29
+
+Status: implementation complete (commit pending in this session); static checks, production build, CSRF unit tests, environment-validation tests, and the mocked-Prisma restore harness pass. Database-backed integration tests and Docker remain unverified because PostgreSQL and Docker are unavailable.
+
+Changed files:
+
+- `server/src/config/env.js` — validates `NODE_ENV`, requires explicit 32+ character JWT/cookie secrets in production, rejects known placeholders and low-variety secrets, requires distinct access/refresh secrets, requires `COOKIE_SECRET` in production, parses comma-separated `CLIENT_ORIGIN` origins, rejects wildcards and origins with paths, adds `TRUST_PROXY`, and raises the general API limit default to 1000.
+- `server/src/utils/hash.js` — added `hashRefreshToken()` using HMAC-SHA256 keyed by `JWT_REFRESH_SECRET`.
+- `server/src/services/auth.service.js` — stores, looks up, and revokes refresh tokens by hash; refresh rotation now uses a conditional `updateMany` so a replayed token cannot win a concurrent rotation.
+- `server/prisma/schema.prisma` — `RefreshToken.token` renamed to `tokenHash @map("token")`; the index now references `tokenHash`. The database column name is unchanged.
+- `server/src/middleware/csrf.js` — new double-submit CSRF helpers and `requireCsrf` middleware with timing-safe comparison.
+- `server/src/controllers/auth.controller.js` — signs the refresh cookie, sets/rotates the readable `csrfToken` cookie on register/login/refresh, and clears both cookies on logout.
+- `server/src/routes/auth.routes.js` — applies `authLimiter` only to register/login/refresh/logout and requires CSRF on refresh/logout.
+- `server/src/app.js` — configurable trust proxy, multi-origin CORS with `X-CSRF-Token`, and a database-backed `/health/ready` endpoint.
+- `server/src/websocket/index.js` — multi-origin Socket.IO CORS and an explicit 1 MiB `maxHttpBufferSize`.
+- `server/src/websocket/handlers/collaboration.handler.js` — join (20/10s) and manual-save (10/10s) per-socket limits in addition to the existing update limit.
+- `server/src/websocket/handlers/presence.handler.js` — presence events require a joined room, sanitize cursors/colors/positions/status, bound awareness payloads, and rate-limit cursors (50/5s) and awareness (20/5s).
+- `server/src/api-docs/swagger.js` — documented the CSRF header and 403 responses for refresh/logout.
+- `client/src/services/api.ts` — production defaults to same-origin URLs, injects `X-CSRF-Token` on refresh/logout, and sends the CSRF header on the raw refresh call.
+- `client/src/services/socket.service.ts` — production defaults to a same-origin Socket.IO URL.
+- `server/package.json` — moved `prisma` to runtime dependencies, added `db:deploy`, and added `--runInBand` so DB-backed suites do not clean the same test database concurrently.
+- `server/Dockerfile`, `client/Dockerfile`, `docker-compose.yml`, `.dockerignore` — both images now build from the repository root so `npm ci` can use the workspace lockfile; the server entrypoint applies `prisma migrate deploy`; compose waits for database/server health, forces `TRUST_PROXY=1`, requires `POSTGRES_PASSWORD`, and keeps client API/socket traffic same-origin through nginx.
+- `server/docker-entrypoint.sh` — new migration-then-start entrypoint.
+- `.github/workflows/ci.yml` — installs, validates/generates Prisma, applies migrations to an isolated PostgreSQL service, lints, type-checks, builds, and runs the server tests.
+- `server/tests/auth.test.js` — signed-cookie parsing, CSRF header/403 cases, refresh rotation/replay, and hashed-token storage assertions.
+- `server/tests/collaboration.test.js` — save rate limit, unjoined presence drop, sanitized awareness relay, and cursor rate limit.
+- `server/tests/csrf.test.js` — new unit suite for token generation and double-submit validation.
+- `server/tests/env-validation.test.js` and `server/tests/fixtures/load-env.mjs` — new child-process regression tests for production secret/origin validation.
+- `server/tests/health.test.js` — new liveness/readiness tests.
+- `server/tests/env.cjs` — deterministic test cookie secret and client origin.
+- `.env.example`, `README.md` — documented secret rules, CSRF, hashed refresh tokens, health probes, migrations, Docker build context, and testing requirements.
+
+Commands run:
+
+- `npm install --package-lock-only --offline --no-audit --no-fund` → pass (`up to date`). The first online attempt exceeded 180s; the resulting lockfile diff was the intended 1 insertion / 7 deletions (Prisma moved from dev to runtime).
+- `prisma validate` → pass.
+- `prisma generate` → pass.
+- `npm run lint --workspace=server` → pass.
+- `npm run type-check --workspace=client` → pass.
+- `npm run lint --workspace=client` → pass.
+- `npm run build` (root) → pass; client `tsc && vite build` and server `prisma generate` succeeded. Only the pre-existing 819 kB chunk-size warning remains.
+- Imported `server/src/app.js` → pass (`httpServer.listening === false`).
+- Targeted Jest: `tests/env-validation.test.js tests/csrf.test.js --runInBand` → 15/15 tests passed.
+- Mocked-Prisma revision restore harness → pass, 21 assertions.
+- `npm test --workspace=server` → blocked before execution: `TEST_DATABASE_URL is required...`; all 8 suites failed at the guard, 0 tests ran. PostgreSQL is also unreachable at `localhost:5432`.
+- `docker --version` / `docker compose version` → unavailable on this host; images and compose were not built or run.
+
+Tests added but not executed:
+
+- Register/login set signed refresh and CSRF cookies.
+- Refresh succeeds with matching CSRF header and rotates both cookies.
+- Refresh/logout return 403 without or with a mismatched CSRF header.
+- A replayed refresh token returns 401 after rotation.
+- The database stores a 64-character keyed hash, not the raw refresh token.
+- Logout clears both cookies and revokes the stored token.
+- `/health` is live without the database; `/health/ready` reports the database up.
+- Manual saves and cursor updates are rate-limited; unjoined sockets cannot relay presence; awareness payloads are sanitized.
+- The full auth/document/permission/revision/collaboration suites.
+
+Known issues / remaining risks:
+
+- Database-backed tests still cannot run locally: `TEST_DATABASE_URL` is unset and PostgreSQL/Docker are unavailable. The Phase 3 and Phase 4 migrations have not been applied to a real database in this session.
+- Docker images and the new root-context builds were not executed because Docker is unavailable. The Dockerfiles now depend on the repository root as build context; building with `context: ./server` or `./client` will fail.
+- Existing refresh tokens stored as raw JWTs will stop validating after deployment; users must log in again. Existing CSRF-less sessions also require re-login.
+- The CSRF cookie rotates on every refresh. Concurrent refreshes in multiple tabs can race; the losing tab may be redirected to login. The single-tab refresh queue prevents this within one tab.
+- CSRF and refresh cookies use `SameSite=Strict` in production. Cross-site frontend/API deployments must use the documented same-origin nginx setup (or change the cookie policy deliberately).
+- The production origin validator warns, but does not fail, when `CLIENT_ORIGIN` contains localhost. `.env.example` includes both Vite and Docker localhost origins for clean-host convenience; replace them with the public origin before a real deployment.
+- The authorized socket role is still cached at join time; revoking membership requires a rejoin/reconnect.
+- Yjs rooms remain single-process; rate limits and presence state are per socket in one process.
+- CI was added but not executed on GitHub in this session. It uses an isolated PostgreSQL service and `prisma migrate deploy`.
+- Browser/Playwright coverage remains Phase 5.
+
+Next session:
+
+- S6: end-to-end quality (Phase 5).
+- Add Playwright coverage for login, dashboard, editing, sharing, revisions, and reconnect; polish loading/saving/error/offline UX; review responsive layout and accessibility; run the full verification suite.
+- Do not change server contracts unless a test exposes a real defect; if it does, fix the smallest cause and document it.
 

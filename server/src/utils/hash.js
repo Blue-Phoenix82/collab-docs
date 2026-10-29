@@ -1,10 +1,13 @@
 /**
  * src/utils/hash.js
- * Password hashing and comparison utilities using bcryptjs.
- * 12 salt rounds provide strong security with acceptable performance.
+ * Password and refresh-token hashing utilities.
+ * Password hashes use bcryptjs; refresh tokens use keyed SHA-256 so a database
+ * leak does not expose usable refresh tokens.
  */
 
+import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
+import config from '../config/env.js';
 
 const SALT_ROUNDS = 12;
 
@@ -25,4 +28,18 @@ export async function hashPassword(password) {
  */
 export async function comparePassword(plain, hash) {
   return bcrypt.compare(plain, hash);
+}
+
+/**
+ * Hash a refresh token for storage. HMAC-SHA256 is deterministic so tokens can
+ * be looked up by hash, and keying it with the refresh secret prevents offline
+ * verification if the database is leaked without the application secret.
+ * @param {string} token
+ * @returns {string} 64-character hex digest
+ */
+export function hashRefreshToken(token) {
+  return crypto
+    .createHmac('sha256', config.jwt.refreshSecret)
+    .update(token)
+    .digest('hex');
 }
