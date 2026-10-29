@@ -59,7 +59,7 @@ export function TitleEditor({ title, onSave, readOnly = false }: TitleEditorProp
         onKeyDown={handleKey}
         className="text-xl font-bold text-gray-900 bg-transparent border-b-2 border-brand-500 focus:outline-none w-full max-w-lg"
         aria-label="Document title"
-        maxLength={255}
+        maxLength={500}
       />
     );
   }

@@ -84,7 +84,7 @@ describe('Role-Based Access Control', () => {
       const editRes = await request(app)
         .patch(`/api/documents/${doc.id}`)
         .set('Authorization', `Bearer ${editorToken}`)
-        .send({ content: 'Editor content' });
+        .send({ title: 'Editor title' });
       expect(editRes.status).toBe(200);
 
       // Editor cannot delete

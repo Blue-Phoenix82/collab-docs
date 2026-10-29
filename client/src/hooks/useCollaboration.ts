@@ -45,28 +45,40 @@ interface UseCollaborationReturn {
   manualSave: () => void;
 }
 
-export function useCollaboration(documentId: string): UseCollaborationReturn {
+export function useCollaboration(
+  documentId: string,
+  readOnly = false
+): UseCollaborationReturn {
   const { user } = useAuth();
   const accessToken = useAuthStore((s) => s.accessToken);
 
   const ydocRef = useRef<Y.Doc | null>(null);
   const joinedRef = useRef(false);
+  const accessTokenRef = useRef(accessToken);
   const [ydocReady, setYdocReady] = useState(false);
 
   const [isConnected, setIsConnected] = useState(false);
   const [connectedUsers, setConnectedUsers] = useState<ConnectedUser[]>([]);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
 
+  // Keep socket authentication current without restarting the Y.Doc lifecycle.
+  useEffect(() => {
+    accessTokenRef.current = accessToken;
+    if (accessToken && user) connectSocket(accessToken);
+  }, [accessToken, user]);
+
+  const hasAccessToken = Boolean(accessToken);
+
   // ─── Initialize Y.Doc + Socket.IO sync ─────────────────────────────────────
   useEffect(() => {
-    if (!documentId || !user || !accessToken) return;
+    if (!documentId || !user || !accessTokenRef.current) return;
 
     // 1. Create Y.Doc
     const ydoc = new Y.Doc();
     ydocRef.current = ydoc;
 
     // 2. Connect Socket.IO
-    const socket = connectSocket(accessToken);
+    const socket = connectSocket(accessTokenRef.current);
 
     // 3. Socket connection state
     function onConnect() {
@@ -105,6 +117,7 @@ export function useCollaboration(documentId: string): UseCollaborationReturn {
         const missingLocal = Y.encodeStateAsUpdate(ydoc, new Uint8Array(stateVector));
         // An empty Yjs update is two bytes; avoid sending it.
         if (missingLocal.length > 2) {
+          setSaveStatus('saving');
           socket.emit('yjs-update', { docId: documentId, update: missingLocal });
         }
       }
@@ -125,8 +138,16 @@ export function useCollaboration(documentId: string): UseCollaborationReturn {
       setSaveStatus('saved');
     }
 
-    function onError({ message }: { message: string }) {
+    function onError({ message, code }: { message: string; code?: string }) {
       console.warn('[Collaboration] Server error:', message);
+      if (
+        code === 'SAVE_FAILED' ||
+        code === 'FORBIDDEN' ||
+        code === 'RATE_LIMITED' ||
+        code === 'ACCESS_DENIED'
+      ) {
+        setSaveStatus('error');
+      }
     }
 
     socket.on('connect', onConnect);
@@ -175,7 +196,7 @@ export function useCollaboration(documentId: string): UseCollaborationReturn {
       setConnectedUsers([]);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [documentId, user?.id, accessToken]);
+  }, [documentId, user?.id, hasAccessToken]);
 
   // ─── TipTap editor (initialized once Y.Doc is ready) ───────────────────────
   const editor = useEditor(
@@ -215,6 +236,7 @@ export function useCollaboration(documentId: string): UseCollaborationReturn {
             ]
           : []),
       ],
+      editable: !readOnly,
       editorProps: {
         attributes: {
           class:
@@ -228,6 +250,12 @@ export function useCollaboration(documentId: string): UseCollaborationReturn {
     // Re-create editor once Y.Doc initializes (ydocReady changes true→false would unmount)
     [ydocReady]
   );
+
+  // Role changes can arrive after the editor is created (for example when the
+  // document metadata finishes loading), so keep TipTap's editable flag in sync.
+  useEffect(() => {
+    editor?.setEditable(!readOnly);
+  }, [editor, readOnly]);
 
   const memoSetSaveStatus = useCallback((status: SaveStatus) => {
     setSaveStatus(status);

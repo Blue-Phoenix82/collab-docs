@@ -1,15 +1,24 @@
 import api from './api';
 import { ApiResponse, DocumentMember, Role } from '@/types';
 
+interface MemberListPayload {
+  members: DocumentMember[];
+  count: number;
+}
+
+interface MemberPayload {
+  member: DocumentMember;
+}
+
 export const sharingService = {
   /**
    * Get all members of a document.
    */
   async getMembers(documentId: string): Promise<DocumentMember[]> {
-    const { data } = await api.get<ApiResponse<DocumentMember[]>>(
-      `/api/documents/${documentId}/members`
+    const { data } = await api.get<ApiResponse<MemberListPayload>>(
+      `/api/documents/${documentId}/share`
     );
-    return data.data;
+    return data.data.members;
   },
 
   /**
@@ -20,32 +29,32 @@ export const sharingService = {
     email: string,
     role: Role
   ): Promise<DocumentMember> {
-    const { data } = await api.post<ApiResponse<DocumentMember>>(
-      `/api/documents/${documentId}/members`,
+    const { data } = await api.post<ApiResponse<MemberPayload>>(
+      `/api/documents/${documentId}/share`,
       { email, role }
     );
-    return data.data;
+    return data.data.member;
   },
 
   /**
-   * Update an existing member's role.
+   * Update an existing member's role. `memberId` is the DocumentMember id.
    */
   async updateMemberRole(
     documentId: string,
-    userId: string,
+    memberId: string,
     role: Role
   ): Promise<DocumentMember> {
-    const { data } = await api.patch<ApiResponse<DocumentMember>>(
-      `/api/documents/${documentId}/members/${userId}`,
+    const { data } = await api.patch<ApiResponse<MemberPayload>>(
+      `/api/documents/${documentId}/share/${memberId}`,
       { role }
     );
-    return data.data;
+    return data.data.member;
   },
 
   /**
-   * Remove a member from a document.
+   * Remove a member from a document. `memberId` is the DocumentMember id.
    */
-  async removeMember(documentId: string, userId: string): Promise<void> {
-    await api.delete(`/api/documents/${documentId}/members/${userId}`);
+  async removeMember(documentId: string, memberId: string): Promise<void> {
+    await api.delete(`/api/documents/${documentId}/share/${memberId}`);
   },
 };

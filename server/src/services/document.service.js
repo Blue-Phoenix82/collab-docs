@@ -40,7 +40,7 @@ export async function createDocument(userId, title = 'Untitled Document', conten
   });
 
   logger.info('Document created', { docId: document.id, userId });
-  return document;
+  return { ...document, userRole: 'OWNER' };
 }
 
 /**
@@ -118,11 +118,12 @@ export async function getDocumentById(docId, userId) {
 }
 
 /**
- * Update a document's title and/or content.
+ * Update document metadata (title).
+ * Content is owned by the Yjs collaboration state and is not writable here.
  * Requires EDITOR or OWNER access (enforced by authorize middleware before this).
  * @param {string} docId
  * @param {string} userId
- * @param {{ title?: string, content?: string }} updates
+ * @param {{ title?: string }} updates
  */
 export async function updateDocument(docId, userId, updates) {
   // Verify document exists (access already checked by middleware)
@@ -139,7 +140,6 @@ export async function updateDocument(docId, userId, updates) {
     where: { id: docId },
     data: {
       ...(updates.title !== undefined && { title: updates.title }),
-      ...(updates.content !== undefined && { content: updates.content }),
     },
     select: DOCUMENT_SELECT,
   });

@@ -38,7 +38,7 @@ export function RevisionHistory({ documentId, onClose }: RevisionHistoryProps) {
 
   // ─── Load revision content ────────────────────────────────────────────────
   async function handleSelectRevision(revision: DocumentRevision) {
-    if (revision.content) {
+    if (revision.content !== undefined) {
       setSelectedRev(revision);
       return;
     }
@@ -106,16 +106,13 @@ export function RevisionHistory({ documentId, onClose }: RevisionHistoryProps) {
           {selectedRev ? (
             <div className="p-4">
               <div className="mb-3 text-xs text-gray-500">
-                <p>
-                  <span className="font-medium">Version {selectedRev.version}</span>
-                </p>
+                <p className="font-medium text-gray-700">Revision snapshot</p>
                 <p className="mt-0.5">{formatFull(selectedRev.createdAt)}</p>
-                <p className="mt-0.5">by {selectedRev.createdBy.name}</p>
+                <p className="mt-0.5">by {selectedRev.author.name}</p>
               </div>
-              <div
-                className="prose prose-sm text-gray-700 border border-gray-100 rounded-lg p-4 bg-gray-50 text-sm leading-relaxed"
-                dangerouslySetInnerHTML={{ __html: selectedRev.content || '<p><em>No content</em></p>' }}
-              />
+              <div className="text-gray-700 border border-gray-100 rounded-lg p-4 bg-gray-50 text-sm leading-relaxed whitespace-pre-wrap break-words">
+                {selectedRev.content ? selectedRev.content : <em>No content</em>}
+              </div>
             </div>
           ) : isLoading ? (
             <div className="flex justify-center items-center h-32">
@@ -138,13 +135,13 @@ export function RevisionHistory({ documentId, onClose }: RevisionHistoryProps) {
                     disabled={isLoadingRev}
                     className="w-full flex items-center gap-3 px-4 py-3 hover:bg-gray-50 transition-colors text-left group"
                   >
-                    <Avatar name={rev.createdBy.name} size="sm" />
+                    <Avatar name={rev.author.name} size="sm" />
                     <div className="flex-1 min-w-0">
                       <p className="text-xs font-medium text-gray-800 truncate">
-                        {index === 0 ? '🔵 Current version' : `Version ${rev.version}`}
+                        {index === 0 ? '🔵 Latest revision' : 'Earlier revision'}
                       </p>
                       <p className="text-xs text-gray-500 truncate">
-                        {rev.createdBy.name}
+                        {rev.author.name}
                       </p>
                       <p
                         className="text-xs text-gray-400 truncate"

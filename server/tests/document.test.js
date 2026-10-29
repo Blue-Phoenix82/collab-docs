@@ -164,9 +164,22 @@ describe('PATCH /api/documents/:id', () => {
     const res = await request(app)
       .patch(`/api/documents/${doc.id}`)
       .set('Authorization', `Bearer ${editorToken}`)
-      .send({ content: 'Editor wrote this' });
+      .send({ title: 'Editor renamed this' });
 
     expect(res.status).toBe(200);
+    expect(res.body.data.document.title).toBe('Editor renamed this');
+  });
+
+  it('rejects direct content updates because Yjs is canonical', async () => {
+    const { user, token } = await createTestUser({ email: 'owner-content@test.com' });
+    const doc = await createTestDocument(user.id);
+
+    const res = await request(app)
+      .patch(`/api/documents/${doc.id}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ content: 'REST must not overwrite the Yjs snapshot' });
+
+    expect(res.status).toBe(400);
   });
 
   it('denies viewer from updating document', async () => {

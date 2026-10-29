@@ -43,8 +43,10 @@ export function CollaborativeEditor({
 
       {/* Editor content */}
       <div
-        className="flex-1 overflow-y-auto bg-white"
-        onClick={() => editor.commands.focus()}
+        className={`flex-1 overflow-y-auto bg-white ${readOnly ? 'cursor-default' : ''}`}
+        onClick={() => {
+          if (!readOnly) editor.commands.focus();
+        }}
       >
         <div className="max-w-4xl mx-auto py-8 px-4 min-h-full">
           <EditorContent

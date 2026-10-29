@@ -7,8 +7,8 @@ interface MemberListProps {
   members: DocumentMember[];
   currentUserId: string | undefined;
   isOwner: boolean;
-  onRoleChange: (userId: string, role: Role) => Promise<void>;
-  onRemove: (userId: string) => Promise<void>;
+  onRoleChange: (memberId: string, role: Role) => Promise<void>;
+  onRemove: (memberId: string) => Promise<void>;
 }
 
 const ROLE_ICONS = {
@@ -41,7 +41,7 @@ export function MemberList({
   return (
     <ul className="space-y-2">
       {members.map((member) => {
-        const isSelf    = member.userId === currentUserId;
+        const isSelf     = member.user.id === currentUserId;
         const isOwnerRow = member.role === Role.OWNER;
 
         return (
@@ -67,7 +67,7 @@ export function MemberList({
             {isOwner && !isOwnerRow && !isSelf ? (
               <select
                 value={member.role}
-                onChange={(e) => onRoleChange(member.userId, e.target.value as Role)}
+                onChange={(e) => onRoleChange(member.id, e.target.value as Role)}
                 className="text-xs border border-gray-200 rounded-md px-2 py-1 bg-white focus:outline-none focus:ring-1 focus:ring-brand-500 text-gray-700"
                 aria-label={`Change role for ${member.user.name}`}
               >
@@ -88,7 +88,7 @@ export function MemberList({
             {/* Remove button (owner only, not self, not other owners) */}
             {isOwner && !isOwnerRow && !isSelf && (
               <button
-                onClick={() => onRemove(member.userId)}
+                onClick={() => onRemove(member.id)}
                 className="p-1.5 text-gray-300 hover:text-red-500 hover:bg-red-50 rounded-md transition-colors"
                 aria-label={`Remove ${member.user.name}`}
                 title={`Remove ${member.user.name}`}

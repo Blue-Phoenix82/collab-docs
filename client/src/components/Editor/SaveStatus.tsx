@@ -3,6 +3,7 @@ import { SaveStatus as SaveStatusType } from '@/types';
 
 interface SaveStatusProps {
   status: SaveStatusType;
+  onRetry?: () => void;
 }
 
 const statusConfig = {
@@ -33,7 +34,7 @@ const statusConfig = {
   },
 } satisfies Record<SaveStatusType, { icon: React.ReactNode; label: string; className: string }>;
 
-export function SaveStatus({ status }: SaveStatusProps) {
+export function SaveStatus({ status, onRetry }: SaveStatusProps) {
   const config = statusConfig[status];
 
   if (status === 'idle') return null;
@@ -47,6 +48,15 @@ export function SaveStatus({ status }: SaveStatusProps) {
     >
       {config.icon}
       <span>{config.label}</span>
+      {status === 'error' && onRetry && (
+        <button
+          onClick={onRetry}
+          className="underline underline-offset-2 hover:text-red-600"
+          aria-label="Retry saving the document"
+        >
+          Retry
+        </button>
+      )}
     </div>
   );
 }

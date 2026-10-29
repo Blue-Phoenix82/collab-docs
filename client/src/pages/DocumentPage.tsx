@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Share2, History } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -41,13 +41,11 @@ export default function DocumentPage() {
         setDocument(doc);
         setCurrentDocument(doc);
 
-        // Determine current user's role
-        if (doc.ownerId === user?.id) {
-          setUserRole(Role.OWNER);
-        } else {
-          const member = doc.members?.find((m) => m.userId === user?.id);
-          setUserRole(member?.role ?? Role.VIEWER);
-        }
+        // The server resolves the requester's role for this document.
+        setUserRole(
+          doc.userRole ??
+            (doc.ownerId === user?.id ? Role.OWNER : Role.VIEWER)
+        );
       } catch (err: unknown) {
         if (!cancelled) {
           const status = (err as { response?: { status?: number } })?.response?.status;
@@ -68,32 +66,13 @@ export default function DocumentPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
+  const isReadOnly = !canEdit(userRole);
+
   // ─── Collaboration ────────────────────────────────────────────────────────
-  const { editor, isConnected, connectedUsers, saveStatus, setSaveStatus } =
-    useCollaboration(id ?? '');
-
-  // ─── Auto-save debounce ───────────────────────────────────────────────────
-  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    if (!editor || !id || saveStatus !== 'saving') return;
-
-    if (saveTimer.current) clearTimeout(saveTimer.current);
-
-    saveTimer.current = setTimeout(async () => {
-      try {
-        const content = editor.getHTML();
-        await documentService.updateDocument(id, { content });
-        setSaveStatus('saved');
-      } catch {
-        setSaveStatus('error');
-      }
-    }, 2000);
-
-    return () => {
-      if (saveTimer.current) clearTimeout(saveTimer.current);
-    };
-  }, [saveStatus, editor, id, setSaveStatus]);
+  // Yjs persistence is the only content save path; viewers are read-only in
+  // TipTap and are rejected by the server for write events.
+  const { editor, isConnected, connectedUsers, saveStatus, manualSave } =
+    useCollaboration(id ?? '', isReadOnly);
 
   // ─── Title save ───────────────────────────────────────────────────────────
   const handleTitleSave = useCallback(
@@ -109,8 +88,6 @@ export default function DocumentPage() {
     },
     [id, document, updateDocument]
   );
-
-  const isReadOnly = !canEdit(userRole);
 
   if (isLoadingDoc) {
     return (
@@ -148,8 +125,13 @@ export default function DocumentPage() {
 
           {/* Status + Actions */}
           <div className="flex items-center gap-3 shrink-0">
+            {isReadOnly && (
+              <span className="hidden sm:inline-flex items-center rounded-full bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600">
+                View only
+              </span>
+            )}
             <ConnectionStatus isConnected={isConnected} />
-            <SaveStatus status={saveStatus} />
+            <SaveStatus status={saveStatus} onRetry={manualSave} />
 
             <div className="h-4 w-px bg-gray-200" />
 

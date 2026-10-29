@@ -1,10 +1,11 @@
 import { useState, useRef, useEffect, KeyboardEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { MoreVertical, Pencil, Trash2, Share2, FileText, Check, X } from 'lucide-react';
-import { Document } from '@/types';
+import { Document, Role } from '@/types';
 import { Avatar } from '@/components/UI/Avatar';
 import { formatRelative } from '@/utils/formatDate';
 import { useAuth } from '@/hooks/useAuth';
+import { canDelete, canEdit, canShare } from '@/utils/permissions';
 
 interface DocumentCardProps {
   document: Document;
@@ -30,7 +31,15 @@ export function DocumentCard({
   const menuRef   = useRef<HTMLDivElement>(null);
   const inputRef  = useRef<HTMLInputElement>(null);
 
-  const isOwner = document.ownerId === user?.id;
+  const role =
+    document.userRole ??
+    (document.ownerId === user?.id ? Role.OWNER : Role.VIEWER);
+  const isOwner = role === Role.OWNER;
+  const canRenameDocument = canEdit(role);
+  const canShareDocument = canShare(role);
+  const canDeleteDocument = canDelete(role);
+  const hasActions =
+    canRenameDocument || canShareDocument || canDeleteDocument;
 
   // Close menu on outside click
   useEffect(() => {
@@ -144,46 +153,52 @@ export function DocumentCard({
           </div>
 
           {/* Action menu */}
-          <div
-            className="ml-auto relative"
-            ref={menuRef}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              onClick={() => setIsMenuOpen((p) => !p)}
-              className="p-1 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 opacity-0 group-hover:opacity-100 transition-all"
-              aria-label="Document actions"
-              aria-haspopup="true"
-              aria-expanded={isMenuOpen}
+          {hasActions && (
+            <div
+              className="ml-auto relative"
+              ref={menuRef}
+              onClick={(e) => e.stopPropagation()}
             >
-              <MoreVertical className="h-4 w-4" />
-            </button>
+              <button
+                onClick={() => setIsMenuOpen((p) => !p)}
+                className="p-1 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 opacity-0 group-hover:opacity-100 transition-all"
+                aria-label="Document actions"
+                aria-haspopup="true"
+                aria-expanded={isMenuOpen}
+              >
+                <MoreVertical className="h-4 w-4" />
+              </button>
 
-            {isMenuOpen && (
-              <div className="absolute right-0 mt-1 w-44 bg-white rounded-lg border border-gray-100 shadow-lg z-10 py-1 animate-in fade-in slide-in-from-top-1 duration-100">
-                <button
-                  onClick={startRename}
-                  className="flex items-center gap-2 w-full px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 transition-colors"
-                >
-                  <Pencil className="h-3.5 w-3.5" /> Rename
-                </button>
-                <button
-                  onClick={() => { onShare(document); setIsMenuOpen(false); }}
-                  className="flex items-center gap-2 w-full px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 transition-colors"
-                >
-                  <Share2 className="h-3.5 w-3.5" /> Share
-                </button>
-                {isOwner && (
-                  <button
-                    onClick={() => { onDelete(document.id); setIsMenuOpen(false); }}
-                    className="flex items-center gap-2 w-full px-3 py-2 text-sm text-red-600 hover:bg-red-50 transition-colors"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" /> Delete
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+              {isMenuOpen && (
+                <div className="absolute right-0 mt-1 w-44 bg-white rounded-lg border border-gray-100 shadow-lg z-10 py-1 animate-in fade-in slide-in-from-top-1 duration-100">
+                  {canRenameDocument && (
+                    <button
+                      onClick={startRename}
+                      className="flex items-center gap-2 w-full px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 transition-colors"
+                    >
+                      <Pencil className="h-3.5 w-3.5" /> Rename
+                    </button>
+                  )}
+                  {canShareDocument && (
+                    <button
+                      onClick={() => { onShare(document); setIsMenuOpen(false); }}
+                      className="flex items-center gap-2 w-full px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 transition-colors"
+                    >
+                      <Share2 className="h-3.5 w-3.5" /> Share
+                    </button>
+                  )}
+                  {canDeleteDocument && (
+                    <button
+                      onClick={() => { onDelete(document.id); setIsMenuOpen(false); }}
+                      className="flex items-center gap-2 w-full px-3 py-2 text-sm text-red-600 hover:bg-red-50 transition-colors"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> Delete
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

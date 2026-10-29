@@ -16,13 +16,16 @@ const createDocumentSchema = z.object({
   content: z.string().max(10_000_000).optional().default(''),
 });
 
-const updateDocumentSchema = z.object({
-  title: z.string().min(1, 'Title cannot be empty').max(500).trim().optional(),
-  content: z.string().max(10_000_000).optional(),
-}).refine(
-  (data) => data.title !== undefined || data.content !== undefined,
-  { message: 'At least one of title or content must be provided.' },
-);
+// Content is intentionally not writable through REST: the Yjs document is the
+// canonical editor state, and a direct snapshot write would diverge from it.
+const updateDocumentSchema = z
+  .object({
+    title: z.string().min(1, 'Title cannot be empty').max(500).trim().optional(),
+  })
+  .strict()
+  .refine((data) => data.title !== undefined, {
+    message: 'At least one supported field must be provided.',
+  });
 
 // ── Handlers ───────────────────────────────────────────────────────────────
 

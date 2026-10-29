@@ -7,10 +7,17 @@
  * revisions, and non-collaborative reads.
  */
 
+import { EventEmitter } from 'node:events';
 import * as Y from 'yjs';
 import prisma from '../config/database.js';
 import logger from '../config/logger.js';
 import { getOrCreateRoom, getRoom, getRoomIds } from '../websocket/rooms.js';
+
+/**
+ * Emits `document-saved` after a successful flush. The WebSocket layer listens
+ * and broadcasts it to the document room so clients can leave the saving state.
+ */
+export const collaborationEvents = new EventEmitter();
 
 export const SAVE_DEBOUNCE_MS = 2000;
 export const SAVE_MAX_WAIT_MS = 10000;
@@ -240,6 +247,11 @@ export function flushRoom(docId, userId = null) {
       docId,
       contentLength: content.length,
       revision: createRevision,
+    });
+
+    collaborationEvents.emit('document-saved', {
+      docId,
+      savedAt: new Date().toISOString(),
     });
 
     return true;

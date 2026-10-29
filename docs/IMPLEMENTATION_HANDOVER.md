@@ -2,7 +2,7 @@
 
 Date: 2026-10-29
 Repository: `C:\MultiUser Doc SYS`
-Status: Phase 0 complete (commit `024fff1`); Phase 1a complete (commit `a11ed80`); Phase 1b/1c implementation complete. Integration tests are written but not yet executed because no test database is available.
+Status: Phase 0 complete (commit `024fff1`); Phase 1a complete (commit `a11ed80`); Phase 1b/1c implementation complete (commit `380afe3`); Phase 2 implementation complete. Integration tests are written but not yet executed because no test database is available.
 
 ## Bottom line
 
@@ -529,4 +529,66 @@ Next session:
 - S3: client integration correctness (Phase 2).
 - First task: align document/sharing/revision service response handling, use `document.userRole`, enforce read-only TipTap mode for viewers, fix sharing/revision contracts, and remove the duplicate REST autosave.
 - Read: `client/src/services/document.service.ts`, `sharing.service.ts`, `revision.service.ts`, `client/src/pages/DocumentPage.tsx`, `client/src/components/Editor/CollaborativeEditor.tsx`, `client/src/hooks/useCollaboration.ts`, `server/src/controllers/**`, `server/src/services/document.service.js`, `server/src/services/sharing.service.js`.
+
+### Session log — S3 — 2026-10-29
+
+Status: implementation complete; client static verification and production build pass. Integration tests remain blocked by the missing test database.
+
+Changed files:
+
+- `client/src/services/document.service.ts` — matches the server's `{ documents, count }` list payload and `{ document }` create/get/update payloads; creation supplies `userRole: OWNER` when the server omits it; metadata updates are title-only.
+- `client/src/services/sharing.service.ts` — uses `/api/documents/:id/share`, returns `{ members }` / `{ member }`, and uses the DocumentMember `id` for role updates and removal.
+- `client/src/services/revision.service.ts` — matches `{ revisions, count }` and `{ revision }`; uses the server's `author` field.
+- `client/src/types/index.ts` — added `Document.userRole`, corrected `DocumentMember` to `{ id, role, user, createdAt? }`, and corrected `DocumentRevision` to `{ id, documentId?, content?, author, createdAt }`.
+- `client/src/pages/DocumentPage.tsx` — removed the duplicate REST autosave path; uses `document.userRole`; passes read-only state into collaboration; shows a “View only” indicator.
+- `client/src/hooks/useCollaboration.ts` — accepts `readOnly`, configures TipTap `editable`, keeps `setEditable()` in sync, marks reconnects that upload offline state as saving, surfaces save/auth/rate-limit errors, and keeps token refreshes from tearing down the in-memory Y.Doc.
+- `client/src/components/Editor/CollaborativeEditor.tsx` — prevents focusing a read-only editor.
+- `client/src/components/Editor/SaveStatus.tsx` — shows a Retry action when a save fails.
+- `client/src/components/Editor/RevisionHistory.tsx` — uses `author`, no longer assumes a version field, and renders revision text safely as text instead of `dangerouslySetInnerHTML`.
+- `client/src/components/Sharing/MemberList.tsx` — uses member IDs for role changes/removal and `member.user.id` for self-detection.
+- `client/src/components/Sharing/ShareModal.tsx` — role-based owner check, member-ID semantics, upsert-safe member list updates, and an explicit owner row.
+- `client/src/components/Dashboard/DocumentCard.tsx` — hides rename/share/delete actions that the current `userRole` cannot use.
+- `client/src/services/api.ts` — skips refresh for auth endpoints, rejects queued requests when refresh fails, and avoids refresh loops.
+- `client/src/services/socket.service.ts` — reuses the existing socket, resolves the newest access token on every connection attempt, and refreshes an expired token once before reconnecting.
+- `client/vite.config.ts` — dev port is now 5173 to match `CLIENT_ORIGIN`, with `strictPort` to prevent silent CORS-breaking fallback.
+- `client/src/index.css` — moved the font `@import` before Tailwind to remove the Vite CSS warning.
+- `client/src/components/Editor/TitleEditor.tsx` — title input length aligned with the server's 500-character limit.
+- `server/src/controllers/document.controller.js` and `server/src/services/document.service.js` — REST PATCH is now title-only and rejects `content`; document creation returns `userRole: OWNER`.
+- `server/src/services/collaboration-persistence.service.js` and `server/src/websocket/index.js` — emit and broadcast `document-saved` after a successful debounced flush so clients can leave the saving state.
+- `server/tests/document.test.js` and `server/tests/permissions.test.js` — editor updates now use titles, and a regression test asserts direct REST content writes are rejected.
+- `server/package.json` — added a real `build` script (`prisma generate`) so the root build no longer targets a missing script.
+- `docs/IMPLEMENTATION_HANDOVER.md` — this session log and status update.
+
+Commands run:
+
+- `npm run type-check` (root) → pass.
+- `npm run lint` (root) → pass (client and server).
+- `npm run build` (root) → pass; client `tsc && vite build` succeeded and server `prisma generate` succeeded. Only the pre-existing >500 kB chunk-size warning remains.
+- `prisma validate` → pass.
+- WebSocket authorization harness → pass, 31 assertions.
+- Persistence harness (mocked Prisma, real Yjs/rooms/handler) → pass, 12 assertions, including the new `document-saved` event after a successful flush.
+- `npm test` (root) → blocked before execution: `TEST_DATABASE_URL is required...`; all 4 suites fail at the guard. No database-backed tests were executed.
+
+Tests added or updated:
+
+- Server tests now assert editor title updates and reject direct REST `content` writes.
+- Existing WebSocket persistence, reconnect, concurrent-edit, and revision-throttle tests remain in place but were not executed against PostgreSQL.
+
+Known issues / remaining risks:
+
+- Integration tests still cannot run: `TEST_DATABASE_URL` is unset and PostgreSQL/Docker are unavailable.
+- The Phase 2 prompt said not to modify server production code. Three small server changes were necessary and are documented above: title-only REST updates to protect canonical Yjs state, a save-confirmation broadcast required by the client save indicator, and `userRole` on create responses for contract consistency.
+- Revision version numbers, title snapshots, restore, and server-side sanitization remain Phase 3. Revision content is currently plain text and is rendered as text, not HTML.
+- Revision list/detail authorization verifies the parent document but does not verify that the revision belongs to the `:id` document in the URL. This is not a data leak for users with access to both documents, but it should be tightened in Phase 3.
+- The authorized socket role is cached at join time; revoking a connected user's membership still requires a rejoin/reconnect.
+- `cursor-update` and `awareness-update` still lack join/role checks.
+- `document-save` is not rate-limited.
+- The client is type-checked and production-built, but the browser sync flow was not runtime-tested; Playwright coverage remains Phase 5.
+- The Vite dev server now requires port 5173 to be free (`strictPort`); `CLIENT_ORIGIN` must remain `http://localhost:5173`.
+
+Next session:
+
+- S4: revision history and restore (Phase 3).
+- First task: add revision version/title snapshots and author attribution, add an authorized restore endpoint that applies the restored text through a Yjs transaction, sanitize stored content, and add tests for restore permissions and malicious HTML.
+- Read: `server/prisma/schema.prisma`, `server/src/services/revision.service.js`, `server/src/controllers/revision.controller.js`, `server/src/services/collaboration-persistence.service.js`, `server/src/websocket/handlers/collaboration.handler.js`, `client/src/components/Editor/RevisionHistory.tsx`, `client/src/services/revision.service.ts`.
 

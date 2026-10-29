@@ -23,27 +23,28 @@ export interface Document {
   content?: string;
   ownerId: string;
   owner: Pick<User, 'id' | 'name' | 'email'>;
+  /** Resolved by the server for the requesting user. */
+  userRole?: Role;
   members?: DocumentMember[];
   createdAt: string;
   updatedAt: string;
 }
 
 export interface DocumentMember {
+  /** DocumentMember id, used for role changes and removal. */
   id: string;
-  documentId: string;
-  userId: string;
   role: Role;
   user: Pick<User, 'id' | 'name' | 'email'>;
-  createdAt: string;
-  updatedAt: string;
+  createdAt?: string;
 }
 
 export interface DocumentRevision {
   id: string;
-  documentId: string;
-  content: string;
-  version: number;
-  createdBy: Pick<User, 'id' | 'name' | 'email'>;
+  /** Present on revision detail responses. */
+  documentId?: string;
+  /** Present on revision detail responses; list responses omit it. */
+  content?: string;
+  author: Pick<User, 'id' | 'name' | 'email'>;
   createdAt: string;
 }
 

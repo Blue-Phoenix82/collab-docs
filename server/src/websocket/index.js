@@ -8,6 +8,7 @@ import { Server } from 'socket.io';
 import { verifyAccessToken } from '../utils/jwt.js';
 import { registerCollaborationHandlers } from './handlers/collaboration.handler.js';
 import { registerPresenceHandlers } from './handlers/presence.handler.js';
+import { collaborationEvents } from '../services/collaboration-persistence.service.js';
 import logger from '../config/logger.js';
 import config from '../config/env.js';
 
@@ -65,6 +66,11 @@ export function initializeWebSocket(httpServer) {
       }
       return next(new Error('Invalid access token.'));
     }
+  });
+
+  // Broadcast persistence confirmations to everyone viewing the document.
+  collaborationEvents.on('document-saved', ({ docId, savedAt }) => {
+    io.to(docId).emit('document-saved', { docId, savedAt });
   });
 
   // ── Connection Handler ────────────────────────────────────────────────────

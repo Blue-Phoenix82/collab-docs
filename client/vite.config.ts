@@ -11,7 +11,10 @@ export default defineConfig({
     },
   },
   server: {
-    port: 3000,
+    // Keep this in sync with CLIENT_ORIGIN in the server environment.
+    // strictPort prevents a silent fallback to 5174, which would fail CORS.
+    port: 5173,
+    strictPort: true,
     proxy: {
       '/api': {
         target: 'http://localhost:5000',

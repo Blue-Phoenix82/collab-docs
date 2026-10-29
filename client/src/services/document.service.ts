@@ -1,47 +1,55 @@
 import api from './api';
-import { ApiResponse, Document, PaginatedResponse } from '@/types';
+import { ApiResponse, Document, Role } from '@/types';
+
+interface DocumentListPayload {
+  documents: Document[];
+  count: number;
+}
+
+interface DocumentPayload {
+  document: Document;
+}
 
 export const documentService = {
   /**
    * List all documents accessible to the current user.
+   * The server returns { documents, count } and includes `userRole`.
    */
   async listDocuments(): Promise<Document[]> {
-    const { data } = await api.get<PaginatedResponse<Document> | ApiResponse<Document[]>>(
-      '/api/documents'
-    );
-    // Handle both paginated and simple array responses
-    if ('data' in data && Array.isArray(data.data)) {
-      return data.data as Document[];
-    }
-    return (data as PaginatedResponse<Document>).data;
+    const { data } = await api.get<ApiResponse<DocumentListPayload>>('/api/documents');
+    return data.data.documents;
   },
 
   /**
    * Create a new blank document.
    */
   async createDocument(title = 'Untitled Document'): Promise<Document> {
-    const { data } = await api.post<ApiResponse<Document>>('/api/documents', {
+    const { data } = await api.post<ApiResponse<DocumentPayload>>('/api/documents', {
       title,
     });
-    return data.data;
+    return {
+      ...data.data.document,
+      userRole: data.data.document.userRole ?? Role.OWNER,
+    };
   },
 
   /**
    * Get a single document by ID.
    */
   async getDocument(id: string): Promise<Document> {
-    const { data } = await api.get<ApiResponse<{ document: Document }>>(`/api/documents/${id}`);
+    const { data } = await api.get<ApiResponse<DocumentPayload>>(`/api/documents/${id}`);
     return data.data.document;
   },
 
   /**
-   * Update document fields (title, content, etc.).
+   * Update document metadata. Content is intentionally not writable here:
+   * the Yjs document is the canonical source for editor content.
    */
   async updateDocument(
     id: string,
-    updates: Partial<Pick<Document, 'title' | 'content'>>
+    updates: Partial<Pick<Document, 'title'>>
   ): Promise<Document> {
-    const { data } = await api.patch<ApiResponse<{ document: Document }>>(
+    const { data } = await api.patch<ApiResponse<DocumentPayload>>(
       `/api/documents/${id}`,
       updates
     );
@@ -52,7 +60,7 @@ export const documentService = {
    * Rename a document.
    */
   async renameDocument(id: string, title: string): Promise<Document> {
-    const { data } = await api.patch<ApiResponse<{ document: Document }>>(
+    const { data } = await api.patch<ApiResponse<DocumentPayload>>(
       `/api/documents/${id}`,
       { title }
     );

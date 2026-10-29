@@ -1,11 +1,12 @@
 import { useState, useEffect, FormEvent } from 'react';
-import { Link2, UserPlus } from 'lucide-react';
+import { Link2, UserPlus, Crown } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { Document, DocumentMember, Role } from '@/types';
 import { sharingService } from '@/services/sharing.service';
 import { useAuth } from '@/hooks/useAuth';
 import { Modal } from '@/components/UI/Modal';
 import { MemberList } from './MemberList';
+import { Avatar } from '@/components/UI/Avatar';
 import { Spinner } from '@/components/UI/Spinner';
 
 interface ShareModalProps {
@@ -23,7 +24,9 @@ export function ShareModal({ document, onClose }: ShareModalProps) {
   const [isAdding,     setIsAdding]     = useState(false);
   const [copyDone,     setCopyDone]     = useState(false);
 
-  const isOwner = document.ownerId === user?.id;
+  const isOwner = document.userRole
+    ? document.userRole === Role.OWNER
+    : document.ownerId === user?.id;
 
   // ─── Load members ─────────────────────────────────────────────────────────
   useEffect(() => {
@@ -34,7 +37,7 @@ export function ShareModal({ document, onClose }: ShareModalProps) {
         const data = await sharingService.getMembers(document.id);
         if (!cancelled) setMembers(data);
       } catch {
-        toast.error('Failed to load members.');
+        if (!cancelled) toast.error('Failed to load members.');
       } finally {
         if (!cancelled) setIsLoading(false);
       }
@@ -57,7 +60,12 @@ export function ShareModal({ document, onClose }: ShareModalProps) {
     setIsAdding(true);
     try {
       const newMember = await sharingService.addMember(document.id, trimmedEmail, role);
-      setMembers((prev) => [...prev, newMember]);
+      setMembers((prev) => {
+        const exists = prev.some((member) => member.id === newMember.id);
+        return exists
+          ? prev.map((member) => (member.id === newMember.id ? newMember : member))
+          : [...prev, newMember];
+      });
       setEmail('');
       toast.success(`${trimmedEmail} has been invited as ${role.toLowerCase()}.`);
     } catch (err: unknown) {
@@ -71,13 +79,15 @@ export function ShareModal({ document, onClose }: ShareModalProps) {
   }
 
   // ─── Change role ──────────────────────────────────────────────────────────
-  async function handleRoleChange(userId: string, newRole: Role) {
+  async function handleRoleChange(memberId: string, newRole: Role) {
     const prev = members;
-    setMembers((m) =>
-      m.map((mb) => (mb.userId === userId ? { ...mb, role: newRole } : mb))
+    setMembers((current) =>
+      current.map((member) =>
+        member.id === memberId ? { ...member, role: newRole } : member
+      )
     );
     try {
-      await sharingService.updateMemberRole(document.id, userId, newRole);
+      await sharingService.updateMemberRole(document.id, memberId, newRole);
       toast.success('Role updated.');
     } catch {
       setMembers(prev);
@@ -86,11 +96,11 @@ export function ShareModal({ document, onClose }: ShareModalProps) {
   }
 
   // ─── Remove member ────────────────────────────────────────────────────────
-  async function handleRemove(userId: string) {
+  async function handleRemove(memberId: string) {
     const prev = members;
-    setMembers((m) => m.filter((mb) => mb.userId !== userId));
+    setMembers((current) => current.filter((member) => member.id !== memberId));
     try {
-      await sharingService.removeMember(document.id, userId);
+      await sharingService.removeMember(document.id, memberId);
       toast.success('Member removed.');
     } catch {
       setMembers(prev);
@@ -163,6 +173,25 @@ export function ShareModal({ document, onClose }: ShareModalProps) {
           <h3 className="text-sm font-medium text-gray-700 mb-2">
             People with access
           </h3>
+
+          {/* The owner is not a DocumentMember row, so show them explicitly. */}
+          <div className="flex items-center gap-3 p-2 rounded-lg bg-gray-50 mb-2">
+            <Avatar name={document.owner.name} size="md" />
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-medium text-gray-900 truncate">
+                {document.owner.name}
+                {document.owner.id === user?.id && (
+                  <span className="ml-1.5 text-xs text-gray-400">(you)</span>
+                )}
+              </p>
+              <p className="text-xs text-gray-500 truncate">{document.owner.email}</p>
+            </div>
+            <span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border font-medium bg-yellow-50 text-yellow-700 border-yellow-200">
+              <Crown className="h-3 w-3" />
+              Owner
+            </span>
+          </div>
+
           {isLoading ? (
             <div className="flex justify-center py-6">
               <Spinner size="md" />
