@@ -23,7 +23,7 @@ Simplified Google Docs-style platform with real-time collaboration, role-based a
 | 🔐 **Secure Auth** | JWT + bcrypt, HttpOnly refresh tokens, protected routes |
 | 📝 **Rich Text Editing** | TipTap editor with Bold, Italic, Underline, Headings, Lists, Links |
 | 🔄 **Real-Time Collaboration** | Y.js CRDT over Socket.IO — conflict-free concurrent editing |
-| 👥 **Presence Indicators** | See who's online + colored cursor positions |
+| 👥 **Presence Indicators** | See who's online with colored presence indicators |
 | 🔒 **Role-Based Access** | OWNER / EDITOR / VIEWER permissions enforced server-side |
 | 📤 **Document Sharing** | Share with any user, assign or change roles, revoke access |
 | 💾 **Auto-Save** | Debounced 2-second auto-save with status indicator |

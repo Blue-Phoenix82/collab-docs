@@ -2,7 +2,7 @@
 
 Date: 2026-10-30
 Repository: `C:\MultiUser Doc SYS`
-Status: Phase 0 complete (commit `024fff1`); Phase 1a complete (commit `a11ed80`); Phase 1b/1c implementation complete (commit `380afe3`); Phase 2 implementation complete (commit `0c95908`); Phase 3 implementation complete (commit `2543d37`); Phase 4 implementation complete (commit `d4ad875`); Phase 5 implementation complete (commit `eb2a8f0`). Static checks, the production build, and the Playwright test listing pass. Database-backed tests and the Playwright suite are written but not yet executed because PostgreSQL is unavailable on this host.
+Status: Phase 0 complete (commit `024fff1`); Phase 1a complete (commit `a11ed80`); Phase 1b/1c implementation complete (commit `380afe3`); Phase 2 implementation complete (commit `0c95908`); Phase 3 implementation complete (commit `2543d37`); Phase 4 implementation complete (commit `d4ad875`); Phase 5 implementation complete (commit `eb2a8f0`). Runtime verification is complete against a local PostgreSQL 16.14 instance: Playwright 26/26 and server Jest 96/96 pass, and build, lint, type-check, and `git diff --check` pass.
 
 ## Bottom line
 
@@ -748,7 +748,7 @@ Next session:
 
 ### Session log — S6 — 2026-10-30
 
-Status: Phase 5 implementation complete (commit `eb2a8f0`). Static checks, the production build, the E2E type-check, and Playwright test discovery pass. The 26-test Playwright suite was **not executed** because PostgreSQL is unreachable on this host; no E2E pass is claimed. Chromium is now installed.
+Status: Phase 5 implementation complete (commit `eb2a8f0`). Static checks, the production build, the E2E type-check, and Playwright test discovery pass. The 26-test Playwright suite was not executable at the time of this entry because PostgreSQL was unreachable; runtime verification is recorded in S6b below.
 
 Changed files:
 
@@ -840,4 +840,67 @@ Next session:
 - Set `TEST_DATABASE_URL` to a separate test database, run `npm test --workspace=server`, and verify the Phase 3/4 migrations against a real database.
 - Push and run the CI verify and E2E jobs; capture and fix any CI-only failures.
 - Build and run the Docker images/compose from a clean host, then perform manual screen-reader and tablet/landscape checks.
+
+### Session log — S6b — 2026-10-30 (runtime verification)
+
+Status: Phase 5 runtime verification complete. The full Playwright suite passes 26/26 and the full server Jest suite passes 96/96 against a real PostgreSQL 16.14 instance. Build, lint, type-check, and `git diff --check` also pass. No server API contract was changed.
+
+Environment:
+
+- Temporary portable PostgreSQL 16.14 cluster at `C:\Users\suman\AppData\Local\Temp\opencode\pg-embed`, listening on `127.0.0.1:5432`.
+- Databases `collab_docs_e2e` and `collab_docs_test` created; migrations applied by the E2E launcher and the test setup.
+- E2E ran through the Vite development server on `5174` and the isolated API on `5001`, with Chromium 156.0.8078.4.
+
+Changed files:
+
+- `server/src/utils/jwt.js` — refresh tokens now include a unique `jti`.
+- `server/tests/auth.test.js` — unit coverage for unique refresh tokens and a regression test for immediate rotation after login.
+- `client/src/services/auth.service.ts` — `getMe()` accepts an explicit access token for bootstrap.
+- `client/src/context/AuthContext.tsx` — passes the freshly refreshed token to `/api/auth/me` instead of relying on the not-yet-populated store.
+- `server/src/websocket/index.js` — Socket.IO `maxHttpBufferSize` now leaves 64 KiB of headroom above `MAX_YJS_UPDATE_BYTES`, so oversized updates reach the handler and receive a structured `UPDATE_TOO_LARGE` error.
+- `client/src/hooks/useCollaboration.ts` — removed the nonfunctional `CollaborationCursor` configuration that crashed editor creation; the server relays presence but not Yjs awareness state.
+- `client/src/components/Editor/TitleEditor.tsx` — constrained the title flex child so long titles truncate instead of causing horizontal overflow on mobile.
+- `e2e/support/fixtures.ts` — shared fixture that blocks external Google Fonts; exported helper also used by manually created browser contexts.
+- `e2e/support/ui.ts` — `loginViaUi` waits for the dashboard shell instead of the document-list heading, which is hidden during the retryable error state.
+- All eight `e2e/*.spec.ts` files — use the shared fixture; editing/sharing manual contexts block external fonts.
+- `README.md` — presence description no longer claims colored cursor positions.
+- `docs/IMPLEMENTATION_HANDOVER.md` — this verification log and status update.
+
+Commands run and results:
+
+- `npm run test:e2e` → **26 passed** (2.7 minutes), 8 spec files, Chromium, single worker.
+- `$env:TEST_DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:5432/collab_docs_test?schema=public'; npm test --workspace=server` → **96 passed**, 8 suites (102.279 seconds).
+- `npm run build` → pass; client built 1,983 modules (828.52 kB chunk-size warning remains), server Prisma client generated.
+- `npm run lint` → pass (client and server).
+- `npm run type-check` → pass (client and E2E specs).
+- `git diff --check` → pass (only Git's expected LF→CRLF notices).
+- Focused checks: auth spec 6/6; editing autosave + dashboard retry 2/2; responsive spec 3/3.
+
+Defects found and fixed:
+
+- Refresh tokens generated in the same second were byte-identical because JWT `iat` has second precision. Refresh rotation stores token hashes under a unique constraint, so the duplicate caused immediate-rotation failures and sign-outs. Added `jti` plus unit and integration regressions.
+- Auth bootstrap refreshed the access token but called `/api/auth/me` before writing it to the store, so the request interceptor sent no credentials and the session was cleared. The refreshed token is now passed explicitly.
+- Socket.IO's transport limit equaled the application's Yjs update limit. Frames just over the limit were dropped by the transport before the handler could emit `UPDATE_TOO_LARGE`. Added bounded headroom above the application limit.
+- Creating the Tiptap editor crashed in `awarenessStatesToArray` because `CollaborationCursor` was configured with a stub awareness provider lacking `states`. The server does not relay Yjs awareness, so the nonfunctional cursor extension was removed; presence remains available through the server presence list.
+- Long document titles overflowed the 390 px editor header because the truncating span was a flex item with the default `min-width: auto`. Added `min-w-0`/width constraints to the title control.
+- The dashboard retry test failed in its login helper because the “My Documents” heading is intentionally hidden while the list is in an error state. The helper now waits for the persistent dashboard shell.
+- External Google Fonts could delay the page `load` event in restricted/offline environments. The shared Playwright fixture aborts those requests for every context, including manually created collaborator/viewer contexts.
+
+Known issues / remaining risks:
+
+- The GitHub CI E2E job has still not run; local Windows results may not capture Linux CI timing or service-container behavior.
+- Docker images/compose remain unbuilt and unrun.
+- Remote cursor rendering is not implemented. The server relays cursor/awareness events, but the client has no Yjs awareness transport; only the presence list is shown. Implementing it requires a deliberate client/server awareness design rather than the removed stub.
+- E2E data is not cleaned between runs; unique users/titles avoid collisions but the database grows. The PostgreSQL cluster used here is temporary and lives under the OS temp directory.
+- E2E runs against the Vite development server and proxy, not the production build or nginx.
+- Responsive coverage is one 390 px Chromium viewport; tablet, landscape, zoom, Firefox/WebKit, and manual screen-reader testing remain.
+- The multi-tab refresh-token rotation race from S5 remains; Yjs rooms are single-process and socket roles are cached at join.
+- The pre-existing large client chunk warning remains.
+
+Next session:
+
+- Push the verification fixes and run the CI verify and E2E jobs; fix any CI-only failures.
+- Build and run Docker images/compose from a clean host.
+- Perform manual screen-reader and tablet/landscape checks.
+- If remote cursors are required, design and test a real awareness transport instead of re-enabling the removed stub.
 
