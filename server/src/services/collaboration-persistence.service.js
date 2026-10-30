@@ -23,7 +23,15 @@ export const collaborationEvents = new EventEmitter();
 
 export const SAVE_DEBOUNCE_MS = 2000;
 export const SAVE_MAX_WAIT_MS = 10000;
-export const REVISION_MIN_INTERVAL_MS = 30000;
+
+// Revision snapshots are throttled per room. Configurable for the E2E server
+// (see e2e/support/start-api.mjs) so tests can exercise snapshot behaviour without
+// waiting out the production 30-second minimum.
+const parsedRevisionIntervalMs = Number(process.env.REVISION_MIN_INTERVAL_MS);
+export const REVISION_MIN_INTERVAL_MS =
+  Number.isFinite(parsedRevisionIntervalMs) && parsedRevisionIntervalMs >= 0
+    ? parsedRevisionIntervalMs
+    : 30000;
 export const CONTENT_FORMAT = 'yjs-xml-fragment';
 /** Yjs transaction origin for server-originated revision restores. */
 export const RESTORE_ORIGIN = 'revision-restore';

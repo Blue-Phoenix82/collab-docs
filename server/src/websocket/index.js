@@ -15,6 +15,12 @@ import { collaborationEvents } from '../services/collaboration-persistence.servi
 import logger from '../config/logger.js';
 import config from '../config/env.js';
 
+// Test-friendly tuning of Socket.IO keep-alive intervals (defaults preserve the
+// production values). Short intervals let E2E tests exercise reconnect behaviour
+// quickly.
+const pingIntervalMs = Number(process.env.SOCKET_PING_INTERVAL_MS ?? 10000);
+const pingTimeoutMs = Number(process.env.SOCKET_PING_TIMEOUT_MS ?? 30000);
+
 /**
  * Initialize Socket.IO on the given HTTP server.
  * @param {import('http').Server} httpServer
@@ -30,8 +36,10 @@ export function initializeWebSocket(httpServer) {
     transports: ['websocket', 'polling'],
     // Reject oversized frames before they are buffered or parsed.
     maxHttpBufferSize: MAX_YJS_UPDATE_BYTES,
-    pingTimeout: 30000,
-    pingInterval: 10000,
+    pingInterval:
+      Number.isFinite(pingIntervalMs) && pingIntervalMs > 0 ? pingIntervalMs : 10000,
+    pingTimeout:
+      Number.isFinite(pingTimeoutMs) && pingTimeoutMs > 0 ? pingTimeoutMs : 30000,
   });
 
   // ── Authentication Middleware ─────────────────────────────────────────────

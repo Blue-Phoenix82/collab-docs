@@ -57,30 +57,35 @@ export function TitleEditor({ title, onSave, readOnly = false }: TitleEditorProp
         onChange={(e) => setValue(e.target.value)}
         onBlur={commit}
         onKeyDown={handleKey}
-        className="text-xl font-bold text-gray-900 bg-transparent border-b-2 border-brand-500 focus:outline-none w-full max-w-lg"
+        className="text-xl font-bold text-gray-900 bg-transparent border-b-2 border-brand-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 w-full max-w-lg"
         aria-label="Document title"
         maxLength={500}
       />
     );
   }
 
+  if (readOnly) {
+    return (
+      <h1 className="flex items-center gap-2 text-xl font-bold text-gray-900 max-w-lg truncate">
+        <span className="truncate">{title || 'Untitled Document'}</span>
+      </h1>
+    );
+  }
+
   return (
     <button
       onClick={startEdit}
-      disabled={readOnly || isSaving}
-      className={`group flex items-center gap-2 text-xl font-bold text-gray-900 max-w-lg truncate ${
-        readOnly ? 'cursor-default' : 'hover:text-brand-700 cursor-text'
-      } transition-colors`}
+      disabled={isSaving}
+      aria-busy={isSaving}
+      className="group flex items-center gap-2 text-xl font-bold text-gray-900 max-w-lg truncate hover:text-brand-700 cursor-text transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2 rounded-sm"
       aria-label={`Document title: ${title}. Click to rename.`}
-      title={readOnly ? undefined : 'Click to rename'}
+      title="Click to rename"
     >
       <span className="truncate">{title || 'Untitled Document'}</span>
-      {!readOnly && (
-        isSaving ? (
-          <Loader2 className="h-4 w-4 text-gray-400 animate-spin shrink-0" />
-        ) : (
-          <Pencil className="h-4 w-4 text-gray-300 group-hover:text-brand-400 shrink-0 opacity-0 group-hover:opacity-100 transition-all" />
-        )
+      {isSaving ? (
+        <Loader2 className="h-4 w-4 text-gray-400 animate-spin shrink-0" aria-hidden="true" />
+      ) : (
+        <Pencil className="h-4 w-4 text-gray-300 group-hover:text-brand-400 shrink-0 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-all" aria-hidden="true" />
       )}
     </button>
   );

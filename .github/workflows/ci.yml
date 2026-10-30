@@ -71,11 +71,73 @@ jobs:
       - name: Lint client
         run: npm run lint --workspace=client
 
-      - name: Type-check client
-        run: npm run type-check --workspace=client
+      - name: Type-check client and E2E specs
+        run: npm run type-check
 
       - name: Build
         run: npm run build
 
       - name: Test server
         run: npm test --workspace=server
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: collab_docs_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      CI: true
+      # The E2E launcher overrides DATABASE_URL for its own server. This value
+      # only has to differ from E2E_DATABASE_URL so the safety guard passes.
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/collab_docs
+      E2E_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/collab_docs_test?schema=public
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npm run db:generate --workspace=server
+
+      - name: Type-check E2E specs
+        run: npm run test:e2e:type-check
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E tests
+        run: npm run test:e2e
+
+      - name: Upload Playwright artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7

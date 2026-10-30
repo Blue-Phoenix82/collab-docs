@@ -1,7 +1,6 @@
 import { useState, FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, FileText, LogIn } from 'lucide-react';
-import toast from 'react-hot-toast';
 import { useAuth } from '@/hooks/useAuth';
 import { Spinner } from '@/components/UI/Spinner';
 
@@ -19,6 +18,7 @@ export default function LoginPage() {
   const [showPw, setShowPw]     = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errors, setErrors]     = useState<FormErrors>({});
+  const [formError, setFormError] = useState<string | null>(null);
 
   // ─── Validation ─────────────────────────────────────────────────────────────
   function validate(): boolean {
@@ -40,6 +40,7 @@ export default function LoginPage() {
   // ─── Submit ──────────────────────────────────────────────────────────────────
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    setFormError(null);
     if (!validate()) return;
 
     setIsLoading(true);
@@ -50,7 +51,7 @@ export default function LoginPage() {
       const message =
         (err as { response?: { data?: { message?: string } } })?.response?.data
           ?.message ?? 'Invalid email or password.';
-      toast.error(message);
+      setFormError(message);
     } finally {
       setIsLoading(false);
     }
@@ -74,7 +75,16 @@ export default function LoginPage() {
             Welcome back! Enter your credentials to continue.
           </p>
 
-          <form onSubmit={handleSubmit} noValidate className="space-y-4">
+          <form onSubmit={handleSubmit} noValidate className="space-y-4" aria-busy={isLoading}>
+            {formError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
+              >
+                {formError}
+              </div>
+            )}
+
             {/* Email */}
             <div>
               <label
@@ -87,20 +97,26 @@ export default function LoginPage() {
                 id="email"
                 type="email"
                 autoComplete="email"
+                autoFocus
                 value={email}
                 onChange={(e) => {
                   setEmail(e.target.value);
+                  setFormError(null);
                   if (errors.email) setErrors((p) => ({ ...p, email: undefined }));
                 }}
                 placeholder="you@example.com"
-                className={`w-full px-3.5 py-2.5 rounded-lg border text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent transition ${
+                aria-invalid={Boolean(errors.email)}
+                aria-describedby={errors.email ? 'login-email-error' : undefined}
+                className={`w-full px-3.5 py-2.5 rounded-lg border text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:border-transparent transition ${
                   errors.email
                     ? 'border-red-400 bg-red-50'
                     : 'border-gray-300 bg-white'
                 }`}
               />
               {errors.email && (
-                <p className="mt-1 text-xs text-red-600">{errors.email}</p>
+                <p id="login-email-error" role="alert" className="mt-1 text-xs text-red-600">
+                  {errors.email}
+                </p>
               )}
             </div>
 
@@ -120,11 +136,14 @@ export default function LoginPage() {
                   value={password}
                   onChange={(e) => {
                     setPassword(e.target.value);
+                    setFormError(null);
                     if (errors.password)
                       setErrors((p) => ({ ...p, password: undefined }));
                   }}
                   placeholder="••••••••"
-                  className={`w-full px-3.5 py-2.5 pr-10 rounded-lg border text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent transition ${
+                  aria-invalid={Boolean(errors.password)}
+                  aria-describedby={errors.password ? 'login-password-error' : undefined}
+                  className={`w-full px-3.5 py-2.5 pr-10 rounded-lg border text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:border-transparent transition ${
                     errors.password
                       ? 'border-red-400 bg-red-50'
                       : 'border-gray-300 bg-white'
@@ -133,14 +152,16 @@ export default function LoginPage() {
                 <button
                   type="button"
                   onClick={() => setShowPw((p) => !p)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 rounded text-gray-400 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
                   aria-label={showPw ? 'Hide password' : 'Show password'}
                 >
-                  {showPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  {showPw ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
                 </button>
               </div>
               {errors.password && (
-                <p className="mt-1 text-xs text-red-600">{errors.password}</p>
+                <p id="login-password-error" role="alert" className="mt-1 text-xs text-red-600">
+                  {errors.password}
+                </p>
               )}
             </div>
 
@@ -148,12 +169,13 @@ export default function LoginPage() {
             <button
               type="submit"
               disabled={isLoading}
-              className="w-full flex items-center justify-center gap-2 bg-brand-600 hover:bg-brand-700 disabled:bg-brand-400 text-white font-semibold py-2.5 px-4 rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-brand-500 focus:ring-offset-2"
+              aria-busy={isLoading}
+              className="w-full flex items-center justify-center gap-2 bg-brand-600 hover:bg-brand-700 disabled:bg-brand-400 text-white font-semibold py-2.5 px-4 rounded-lg transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2"
             >
               {isLoading ? (
                 <Spinner size="sm" className="border-white border-t-white/30" />
               ) : (
-                <LogIn className="h-4 w-4" />
+                <LogIn className="h-4 w-4" aria-hidden="true" />
               )}
               {isLoading ? 'Signing in…' : 'Sign in'}
             </button>

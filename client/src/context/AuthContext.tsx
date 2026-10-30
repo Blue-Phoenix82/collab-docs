@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
 } from 'react';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '@/store/authStore';
@@ -32,6 +33,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     useAuthStore();
   const { clearDocuments } = useDocumentStore();
 
+  // React StrictMode runs mount effects twice in development. Refresh tokens
+  // rotate on every use, so two concurrent refreshes would make one request
+  // revoke the other and sign the user out. Share a single bootstrap promise
+  // across effect invocations instead.
+  const bootstrapRef = useRef<Promise<{
+    accessToken: string;
+    user: User;
+  }> | null>(null);
+
   // ── Initialize auth on app mount ───────────────────────────────────────────
   useEffect(() => {
     let cancelled = false;
@@ -39,8 +49,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     async function initAuth() {
       try {
         // Try to refresh token (uses HTTP-only cookie) to restore session
-        const { accessToken } = await authService.refreshToken();
-        const me = await authService.getMe();
+        const bootstrap =
+          bootstrapRef.current ??
+          (bootstrapRef.current = (async () => {
+            const { accessToken } = await authService.refreshToken();
+            const me = await authService.getMe();
+            return { accessToken, user: me };
+          })());
+
+        const { accessToken, user: me } = await bootstrap;
         if (!cancelled) {
           setAuth(me, accessToken);
         }

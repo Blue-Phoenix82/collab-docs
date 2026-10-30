@@ -10,7 +10,7 @@ interface CreateDocumentButtonProps {
 
 export function CreateDocumentButton({ className = '' }: CreateDocumentButtonProps) {
   const navigate = useNavigate();
-  const { createDocument } = useDocument();
+  const { createDocument } = useDocument({ fetchOnMount: false });
   const [isCreating, setIsCreating] = useState(false);
 
   async function handleCreate() {
@@ -29,14 +29,21 @@ export function CreateDocumentButton({ className = '' }: CreateDocumentButtonPro
     <button
       onClick={handleCreate}
       disabled={isCreating}
-      className={`flex items-center gap-2 bg-brand-600 hover:bg-brand-700 disabled:bg-brand-400 text-white font-semibold px-4 py-2.5 rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-brand-500 focus:ring-offset-2 text-sm ${className}`}
+      aria-label="New document"
+      aria-busy={isCreating}
+      className={`flex items-center gap-2 bg-brand-600 hover:bg-brand-700 disabled:bg-brand-400 text-white font-semibold px-3 sm:px-4 py-2.5 rounded-lg transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2 text-sm ${className}`}
     >
       {isCreating ? (
         <Spinner size="sm" className="border-white border-t-white/30" />
       ) : (
-        <Plus className="h-4 w-4" />
+        <Plus className="h-4 w-4" aria-hidden="true" />
       )}
-      {isCreating ? 'Creating…' : 'New Document'}
+      <span className="hidden sm:inline">
+        {isCreating ? 'Creating…' : 'New Document'}
+      </span>
+      <span className="sr-only sm:hidden">
+        {isCreating ? 'Creating document…' : 'New Document'}
+      </span>
     </button>
   );
 }

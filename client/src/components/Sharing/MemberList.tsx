@@ -68,7 +68,7 @@ export function MemberList({
               <select
                 value={member.role}
                 onChange={(e) => onRoleChange(member.id, e.target.value as Role)}
-                className="text-xs border border-gray-200 rounded-md px-2 py-1 bg-white focus:outline-none focus:ring-1 focus:ring-brand-500 text-gray-700"
+                className="text-xs border border-gray-200 rounded-md px-2 py-1 bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 text-gray-700"
                 aria-label={`Change role for ${member.user.name}`}
               >
                 <option value={Role.EDITOR}>Editor</option>
@@ -89,11 +89,11 @@ export function MemberList({
             {isOwner && !isOwnerRow && !isSelf && (
               <button
                 onClick={() => onRemove(member.id)}
-                className="p-1.5 text-gray-300 hover:text-red-500 hover:bg-red-50 rounded-md transition-colors"
+                className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-2"
                 aria-label={`Remove ${member.user.name}`}
                 title={`Remove ${member.user.name}`}
               >
-                <Trash2 className="h-3.5 w-3.5" />
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             )}
           </li>

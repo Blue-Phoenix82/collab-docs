@@ -34,9 +34,13 @@ function UserDot({ user, isCurrentUser }: UserDotProps) {
       onMouseLeave={() => setShowTooltip(false)}
     >
       <div
-        className="h-7 w-7 rounded-full flex items-center justify-center text-white text-xs font-semibold ring-2 ring-white cursor-default select-none"
+        className="h-7 w-7 rounded-full flex items-center justify-center text-white text-xs font-semibold ring-2 ring-white cursor-default select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2"
         style={{ backgroundColor: user.color }}
+        role="img"
+        tabIndex={0}
         aria-label={`${user.name}${isCurrentUser ? ' (you)' : ''}`}
+        onFocus={() => setShowTooltip(true)}
+        onBlur={() => setShowTooltip(false)}
       >
         {initials}
       </div>
@@ -61,8 +65,8 @@ export function PresenceBar({ users, currentUserId }: PresenceBarProps) {
 
   if (users.length === 1 && users[0].id === currentUserId) {
     return (
-      <div className="flex items-center gap-1.5 text-xs text-gray-400">
-        <Users className="h-3.5 w-3.5" />
+      <div className="flex items-center gap-1.5 text-xs text-gray-500">
+        <Users className="h-3.5 w-3.5" aria-hidden="true" />
         <span>Just you</span>
       </div>
     );
@@ -70,7 +74,7 @@ export function PresenceBar({ users, currentUserId }: PresenceBarProps) {
 
   return (
     <div className="flex items-center gap-2">
-      <Users className="h-4 w-4 text-gray-400 shrink-0" />
+      <Users className="h-4 w-4 text-gray-400 shrink-0" aria-hidden="true" />
       <div className="flex items-center -space-x-2">
         {visible.map((u) => (
           <UserDot

@@ -390,6 +390,51 @@ Test coverage includes:
 - Health and readiness endpoints
 - Production environment validation
 
+### End-to-end tests (Playwright)
+
+The Playwright suite runs against real API, client, Socket.IO, and PostgreSQL
+processes. It is deliberately isolated from development data:
+
+- The API runs on `5001`, the client on `5174`, and the browser suite uses a
+  dedicated database. Default:
+  `postgresql://postgres:postgres@127.0.0.1:5432/collab_docs_e2e?schema=public`.
+- `e2e/support/start-api.mjs` refuses to start if the E2E database name does not
+  contain `e2e` or `test`, or if it matches `DATABASE_URL` in the environment,
+  `server/.env`, or the root `.env`.
+- The launcher applies `prisma migrate deploy` before the API starts, but it
+  cannot create the database itself.
+
+One-time setup:
+
+```bash
+# Create the isolated database (example using psql).
+createdb -h 127.0.0.1 -U postgres collab_docs_e2e
+
+# Install the Chromium browser used by the suite.
+npx playwright install chromium
+```
+
+Run the suite:
+
+```bash
+# From the repository root. Override E2E_DATABASE_URL, E2E_API_PORT, or
+# E2E_CLIENT_PORT in the environment if needed.
+npm run test:e2e
+
+# List tests without starting servers or touching the database.
+npm run test:e2e:list
+
+# Type-check the Playwright specs and configuration.
+npm run test:e2e:type-check
+```
+
+The suite covers guest/auth flows, dashboard CRUD/search/rename/delete,
+autosave and reload persistence, two-browser real-time sync, sharing and role
+changes, revision preview/restore, offline edits and reconnect, retryable load
+errors, mobile overflow, keyboard menus, and dialog focus management. Failure
+traces, screenshots, and videos are written to `test-results/`; the HTML report
+is written to `playwright-report/`. Both are gitignored.
+
 ---
 
 ## ⚠️ Known Limitations

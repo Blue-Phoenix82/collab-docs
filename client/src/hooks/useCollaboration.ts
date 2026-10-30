@@ -41,6 +41,7 @@ interface UseCollaborationReturn {
   isConnected: boolean;
   connectedUsers: ConnectedUser[];
   saveStatus: SaveStatus;
+  connectionError: string | null;
   setSaveStatus: (status: SaveStatus) => void;
   manualSave: () => void;
 }
@@ -60,6 +61,7 @@ export function useCollaboration(
   const [isConnected, setIsConnected] = useState(false);
   const [connectedUsers, setConnectedUsers] = useState<ConnectedUser[]>([]);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
+  const [connectionError, setConnectionError] = useState<string | null>(null);
 
   // Keep socket authentication current without restarting the Y.Doc lifecycle.
   useEffect(() => {
@@ -83,6 +85,7 @@ export function useCollaboration(
     // 3. Socket connection state
     function onConnect() {
       setIsConnected(true);
+      setConnectionError(null);
       setSaveStatus('saved');
       joinedRef.current = false;
 
@@ -151,6 +154,11 @@ export function useCollaboration(
 
     function onError({ message, code }: { message: string; code?: string }) {
       console.warn('[Collaboration] Server error:', message);
+      if (code === 'ACCESS_DENIED' || code === 'FORBIDDEN') {
+        setConnectionError(
+          'You no longer have access to this collaboration session. Reload the page to try again.'
+        );
+      }
       if (
         code === 'SAVE_FAILED' ||
         code === 'FORBIDDEN' ||
@@ -206,6 +214,7 @@ export function useCollaboration(
       ydocRef.current = null;
       setYdocReady(false);
       setIsConnected(false);
+      setConnectionError(null);
       setConnectedUsers([]);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -254,10 +263,15 @@ export function useCollaboration(
         attributes: {
           class:
             'prose prose-sm sm:prose lg:prose-lg xl:prose-xl mx-auto focus:outline-none min-h-[500px] px-4 py-4',
+          role: 'textbox',
+          'aria-multiline': 'true',
+          'aria-label': 'Document content',
         },
       },
       onUpdate: () => {
-        setSaveStatus('saving');
+        // While the socket is down the local Yjs change is queued client-side;
+        // report the offline state rather than a transient "saving" state.
+        setSaveStatus(getSocket()?.connected ? 'saving' : 'offline');
       },
     },
     // Re-create editor once Y.Doc initializes (ydocReady changes true→false would unmount)
@@ -283,10 +297,11 @@ export function useCollaboration(
   }, [documentId]);
 
   return {
-    editor,
+    editor: ydocReady ? editor : null,
     isConnected,
     connectedUsers,
     saveStatus,
+    connectionError,
     setSaveStatus: memoSetSaveStatus,
     manualSave,
   };

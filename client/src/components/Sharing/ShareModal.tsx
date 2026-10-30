@@ -19,6 +19,8 @@ export function ShareModal({ document, onClose }: ShareModalProps) {
 
   const [members,      setMembers]      = useState<DocumentMember[]>([]);
   const [isLoading,    setIsLoading]    = useState(true);
+  const [loadError,    setLoadError]    = useState<string | null>(null);
+  const [reloadKey,    setReloadKey]    = useState(0);
   const [email,        setEmail]        = useState('');
   const [role,         setRole]         = useState<Role>(Role.EDITOR);
   const [isAdding,     setIsAdding]     = useState(false);
@@ -33,18 +35,21 @@ export function ShareModal({ document, onClose }: ShareModalProps) {
     let cancelled = false;
     async function load() {
       setIsLoading(true);
+      setLoadError(null);
       try {
         const data = await sharingService.getMembers(document.id);
         if (!cancelled) setMembers(data);
       } catch {
-        if (!cancelled) toast.error('Failed to load members.');
+        if (!cancelled) {
+          setLoadError('Failed to load members. Check your connection and try again.');
+        }
       } finally {
         if (!cancelled) setIsLoading(false);
       }
     }
     load();
     return () => { cancelled = true; };
-  }, [document.id]);
+  }, [document.id, reloadKey]);
 
   // ─── Add member ───────────────────────────────────────────────────────────
   async function handleAdd(e: FormEvent) {
@@ -131,22 +136,26 @@ export function ShareModal({ document, onClose }: ShareModalProps) {
         {/* Add member form (owner only) */}
         {isOwner && (
           <form onSubmit={handleAdd} className="space-y-2">
-            <label className="block text-sm font-medium text-gray-700">
+            <label
+              htmlFor="invite-email"
+              className="block text-sm font-medium text-gray-700"
+            >
               Invite by email
             </label>
             <div className="flex gap-2">
               <input
+                id="invite-email"
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="colleague@example.com"
-                className="flex-1 px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent"
+                className="flex-1 min-w-0 px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:border-transparent"
                 aria-label="Invite email"
               />
               <select
                 value={role}
                 onChange={(e) => setRole(e.target.value as Role)}
-                className="px-2 py-2 text-sm border border-gray-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-brand-500"
+                className="px-2 py-2 text-sm border border-gray-300 rounded-lg bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
                 aria-label="Select role"
               >
                 <option value={Role.EDITOR}>Editor</option>
@@ -155,12 +164,13 @@ export function ShareModal({ document, onClose }: ShareModalProps) {
               <button
                 type="submit"
                 disabled={isAdding || !email.trim()}
-                className="flex items-center gap-1.5 px-3 py-2 text-sm font-medium bg-brand-600 hover:bg-brand-700 disabled:bg-brand-400 text-white rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-brand-500"
+                aria-busy={isAdding}
+                className="flex items-center gap-1.5 px-3 py-2 text-sm font-medium bg-brand-600 hover:bg-brand-700 disabled:bg-brand-400 text-white rounded-lg transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2"
               >
                 {isAdding ? (
                   <Spinner size="sm" className="border-white border-t-white/30" />
                 ) : (
-                  <UserPlus className="h-4 w-4" />
+                  <UserPlus className="h-4 w-4" aria-hidden="true" />
                 )}
                 Invite
               </button>
@@ -169,8 +179,11 @@ export function ShareModal({ document, onClose }: ShareModalProps) {
         )}
 
         {/* Members list */}
-        <div>
-          <h3 className="text-sm font-medium text-gray-700 mb-2">
+        <div aria-busy={isLoading}>
+          <h3
+            id="share-members-heading"
+            className="text-sm font-medium text-gray-700 mb-2"
+          >
             People with access
           </h3>
 
@@ -187,14 +200,29 @@ export function ShareModal({ document, onClose }: ShareModalProps) {
               <p className="text-xs text-gray-500 truncate">{document.owner.email}</p>
             </div>
             <span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border font-medium bg-yellow-50 text-yellow-700 border-yellow-200">
-              <Crown className="h-3 w-3" />
+              <Crown className="h-3 w-3" aria-hidden="true" />
               Owner
             </span>
           </div>
 
           {isLoading ? (
-            <div className="flex justify-center py-6">
+            <div
+              className="flex justify-center py-6"
+              role="status"
+              aria-live="polite"
+            >
               <Spinner size="md" />
+              <span className="sr-only">Loading members…</span>
+            </div>
+          ) : loadError ? (
+            <div className="py-4 text-center" role="alert">
+              <p className="text-sm text-gray-600">{loadError}</p>
+              <button
+                onClick={() => setReloadKey((key) => key + 1)}
+                className="mt-2 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2"
+              >
+                Try again
+              </button>
             </div>
           ) : (
             <MemberList
@@ -211,10 +239,12 @@ export function ShareModal({ document, onClose }: ShareModalProps) {
         <div className="pt-3 border-t border-gray-100">
           <button
             onClick={handleCopyLink}
-            className="flex items-center gap-2 text-sm text-brand-600 hover:text-brand-700 font-medium transition-colors"
+            className="flex items-center gap-2 text-sm text-brand-600 hover:text-brand-700 font-medium transition-colors rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2"
           >
-            <Link2 className="h-4 w-4" />
-            {copyDone ? 'Link copied!' : 'Copy document link'}
+            <Link2 className="h-4 w-4" aria-hidden="true" />
+            <span aria-live="polite">
+              {copyDone ? 'Link copied!' : 'Copy document link'}
+            </span>
           </button>
         </div>
       </div>

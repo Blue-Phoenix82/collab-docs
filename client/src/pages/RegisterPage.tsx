@@ -1,7 +1,6 @@
 import { useState, FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, FileText, UserPlus } from 'lucide-react';
-import toast from 'react-hot-toast';
 import { useAuth } from '@/hooks/useAuth';
 import { Spinner } from '@/components/UI/Spinner';
 
@@ -24,6 +23,7 @@ export default function RegisterPage() {
   const [showConfirm, setShowConfirm] = useState(false);
   const [isLoading, setIsLoading]     = useState(false);
   const [errors, setErrors]           = useState<FormErrors>({});
+  const [formError, setFormError]     = useState<string | null>(null);
 
   function validate(): boolean {
     const newErrors: FormErrors = {};
@@ -53,6 +53,7 @@ export default function RegisterPage() {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    setFormError(null);
     if (!validate()) return;
 
     setIsLoading(true);
@@ -63,7 +64,7 @@ export default function RegisterPage() {
       const message =
         (err as { response?: { data?: { message?: string } } })?.response?.data
           ?.message ?? 'Registration failed. Please try again.';
-      toast.error(message);
+      setFormError(message);
     } finally {
       setIsLoading(false);
     }
@@ -71,6 +72,7 @@ export default function RegisterPage() {
 
   function clearError(field: keyof FormErrors) {
     setErrors((p) => ({ ...p, [field]: undefined }));
+    setFormError(null);
   }
 
   return (
@@ -91,7 +93,16 @@ export default function RegisterPage() {
             Start collaborating in seconds. No credit card required.
           </p>
 
-          <form onSubmit={handleSubmit} noValidate className="space-y-4">
+          <form onSubmit={handleSubmit} noValidate className="space-y-4" aria-busy={isLoading}>
+            {formError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
+              >
+                {formError}
+              </div>
+            )}
+
             {/* Name */}
             <div>
               <label htmlFor="name" className="block text-sm font-medium text-gray-700 mb-1">
@@ -101,14 +112,21 @@ export default function RegisterPage() {
                 id="name"
                 type="text"
                 autoComplete="name"
+                autoFocus
                 value={name}
                 onChange={(e) => { setName(e.target.value); clearError('name'); }}
                 placeholder="Jane Smith"
-                className={`w-full px-3.5 py-2.5 rounded-lg border text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent transition ${
+                aria-invalid={Boolean(errors.name)}
+                aria-describedby={errors.name ? 'register-name-error' : undefined}
+                className={`w-full px-3.5 py-2.5 rounded-lg border text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:border-transparent transition ${
                   errors.name ? 'border-red-400 bg-red-50' : 'border-gray-300 bg-white'
                 }`}
               />
-              {errors.name && <p className="mt-1 text-xs text-red-600">{errors.name}</p>}
+              {errors.name && (
+                <p id="register-name-error" role="alert" className="mt-1 text-xs text-red-600">
+                  {errors.name}
+                </p>
+              )}
             </div>
 
             {/* Email */}
@@ -123,11 +141,17 @@ export default function RegisterPage() {
                 value={email}
                 onChange={(e) => { setEmail(e.target.value); clearError('email'); }}
                 placeholder="you@example.com"
-                className={`w-full px-3.5 py-2.5 rounded-lg border text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent transition ${
+                aria-invalid={Boolean(errors.email)}
+                aria-describedby={errors.email ? 'register-email-error' : undefined}
+                className={`w-full px-3.5 py-2.5 rounded-lg border text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:border-transparent transition ${
                   errors.email ? 'border-red-400 bg-red-50' : 'border-gray-300 bg-white'
                 }`}
               />
-              {errors.email && <p className="mt-1 text-xs text-red-600">{errors.email}</p>}
+              {errors.email && (
+                <p id="register-email-error" role="alert" className="mt-1 text-xs text-red-600">
+                  {errors.email}
+                </p>
+              )}
             </div>
 
             {/* Password */}
@@ -143,20 +167,26 @@ export default function RegisterPage() {
                   value={password}
                   onChange={(e) => { setPassword(e.target.value); clearError('password'); }}
                   placeholder="Min. 8 characters"
-                  className={`w-full px-3.5 py-2.5 pr-10 rounded-lg border text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent transition ${
+                  aria-invalid={Boolean(errors.password)}
+                  aria-describedby={errors.password ? 'register-password-error' : undefined}
+                  className={`w-full px-3.5 py-2.5 pr-10 rounded-lg border text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:border-transparent transition ${
                     errors.password ? 'border-red-400 bg-red-50' : 'border-gray-300 bg-white'
                   }`}
                 />
                 <button
                   type="button"
                   onClick={() => setShowPw((p) => !p)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 rounded text-gray-400 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
                   aria-label={showPw ? 'Hide password' : 'Show password'}
                 >
-                  {showPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  {showPw ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
                 </button>
               </div>
-              {errors.password && <p className="mt-1 text-xs text-red-600">{errors.password}</p>}
+              {errors.password && (
+                <p id="register-password-error" role="alert" className="mt-1 text-xs text-red-600">
+                  {errors.password}
+                </p>
+              )}
             </div>
 
             {/* Confirm Password */}
@@ -172,21 +202,25 @@ export default function RegisterPage() {
                   value={confirmPw}
                   onChange={(e) => { setConfirmPw(e.target.value); clearError('confirmPassword'); }}
                   placeholder="Repeat your password"
-                  className={`w-full px-3.5 py-2.5 pr-10 rounded-lg border text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent transition ${
+                  aria-invalid={Boolean(errors.confirmPassword)}
+                  aria-describedby={errors.confirmPassword ? 'register-confirm-error' : undefined}
+                  className={`w-full px-3.5 py-2.5 pr-10 rounded-lg border text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:border-transparent transition ${
                     errors.confirmPassword ? 'border-red-400 bg-red-50' : 'border-gray-300 bg-white'
                   }`}
                 />
                 <button
                   type="button"
                   onClick={() => setShowConfirm((p) => !p)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 rounded text-gray-400 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
                   aria-label={showConfirm ? 'Hide password' : 'Show password'}
                 >
-                  {showConfirm ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  {showConfirm ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
                 </button>
               </div>
               {errors.confirmPassword && (
-                <p className="mt-1 text-xs text-red-600">{errors.confirmPassword}</p>
+                <p id="register-confirm-error" role="alert" className="mt-1 text-xs text-red-600">
+                  {errors.confirmPassword}
+                </p>
               )}
             </div>
 
@@ -194,12 +228,13 @@ export default function RegisterPage() {
             <button
               type="submit"
               disabled={isLoading}
-              className="w-full flex items-center justify-center gap-2 bg-brand-600 hover:bg-brand-700 disabled:bg-brand-400 text-white font-semibold py-2.5 px-4 rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-brand-500 focus:ring-offset-2"
+              aria-busy={isLoading}
+              className="w-full flex items-center justify-center gap-2 bg-brand-600 hover:bg-brand-700 disabled:bg-brand-400 text-white font-semibold py-2.5 px-4 rounded-lg transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2"
             >
               {isLoading ? (
                 <Spinner size="sm" className="border-white border-t-white/30" />
               ) : (
-                <UserPlus className="h-4 w-4" />
+                <UserPlus className="h-4 w-4" aria-hidden="true" />
               )}
               {isLoading ? 'Creating account…' : 'Create account'}
             </button>

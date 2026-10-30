@@ -38,6 +38,12 @@ server/prisma/dev.db-journal
 coverage/
 .nyc_output/
 
+# Playwright
+playwright-report/
+test-results/
+blob-report/
+playwright/.cache/
+
 # IDE / Editor
 .vscode/
 .idea/
