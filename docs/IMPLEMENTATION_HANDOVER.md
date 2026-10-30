@@ -1,8 +1,8 @@
 # Collaborative Docs — Implementation Handover
 
-Date: 2026-10-29
+Date: 2026-10-30
 Repository: `C:\MultiUser Doc SYS`
-Status: Phase 0 complete (commit `024fff1`); Phase 1a complete (commit `a11ed80`); Phase 1b/1c implementation complete (commit `380afe3`); Phase 2 implementation complete (commit `0c95908`); Phase 3 implementation complete (commit `2543d37`); Phase 4 implementation complete (commit `d4ad875`). Integration tests are written but not yet executed because no test database is available.
+Status: Phase 0 complete (commit `024fff1`); Phase 1a complete (commit `a11ed80`); Phase 1b/1c implementation complete (commit `380afe3`); Phase 2 implementation complete (commit `0c95908`); Phase 3 implementation complete (commit `2543d37`); Phase 4 implementation complete (commit `d4ad875`); Phase 5 implementation complete (commit `eb2a8f0`). Static checks, the production build, and the Playwright test listing pass. Database-backed tests and the Playwright suite are written but not yet executed because PostgreSQL is unavailable on this host.
 
 ## Bottom line
 
@@ -213,20 +213,27 @@ Tasks:
 Run from the repository root unless noted.
 
 ```bash
-# Client type check
-cd client
-node ..\node_modules\typescript\bin\tsc --noEmit -p tsconfig.json
+# Client and Playwright type checks
+npm run type-check
 
 # Lint
-npm run lint --workspace=server
-npm run lint --workspace=client
+npm run lint
+
+# Production build
+npm run build
 
 # Prisma schema
-cd server
-node ..\node_modules\prisma\build\index.js validate
+npx prisma validate --schema server/prisma/schema.prisma
 
-# Tests — only after TEST_DATABASE_URL is configured
+# Playwright discovery (does not start servers or touch the database)
+npm run test:e2e:list
+
+# Server tests — only after TEST_DATABASE_URL is configured
 npm test --workspace=server
+
+# Playwright E2E — requires PostgreSQL, a migrated E2E database, and Chromium
+npx playwright install chromium
+npm run test:e2e
 ```
 
 Do not claim a command passed unless it was actually executed.
@@ -738,4 +745,99 @@ Next session:
 - S6: end-to-end quality (Phase 5).
 - Add Playwright coverage for login, dashboard, editing, sharing, revisions, and reconnect; polish loading/saving/error/offline UX; review responsive layout and accessibility; run the full verification suite.
 - Do not change server contracts unless a test exposes a real defect; if it does, fix the smallest cause and document it.
+
+### Session log — S6 — 2026-10-30
+
+Status: Phase 5 implementation complete (commit `eb2a8f0`). Static checks, the production build, the E2E type-check, and Playwright test discovery pass. The 26-test Playwright suite was **not executed** because PostgreSQL is unreachable on this host; no E2E pass is claimed. Chromium is now installed.
+
+Changed files:
+
+- `playwright.config.ts` — isolated E2E API (`5001`) and client (`5174`) servers, single worker for deterministic real-time tests, Chromium project, HTML/list reporters, failure traces/screenshots/videos, and CI retries.
+- `e2e/support/env.ts` — port parsing, shared base URLs, and a safety guard that rejects an E2E database whose name does not contain `e2e`/`test` or that matches `DATABASE_URL`.
+- `e2e/support/start-api.mjs` — refuses to use the application database from the environment, `server/.env`, or root `.env`; applies `prisma migrate deploy`; starts the API with test-only secrets, high rate limits, `REVISION_MIN_INTERVAL_MS=0`, and short Socket.IO ping intervals.
+- `e2e/support/api.ts` — unique user/document helpers, auth/document/share API helpers, and polling helpers for persisted content, title, and absence of restored content.
+- `e2e/support/ui.ts` — UI login/register/logout, editor readiness, save-cycle and connection/presence waits, toasts, and horizontal-overflow assertions.
+- `e2e/auth.spec.ts` — guest redirects, registration, inline validation plus server error, logout, authenticated redirects, and login.
+- `e2e/dashboard.spec.ts` — owned-document listing, create, search/clear, keyboard rename menu, delete cancel/confirm, and retryable list-load failure.
+- `e2e/editing.spec.ts` — autosave plus reload persistence, title rename, two-browser real-time sync, and presence.
+- `e2e/sharing.spec.ts` — invite viewer/read-only enforcement, viewer-to-editor promotion plus rejoin, share-dialog focus trap/Escape/focus restoration, and server-side 403 for viewer rename.
+- `e2e/revisions.spec.ts` — v1/v2 creation, preview, restore to v3, persisted restored content after reload, and drawer focus management.
+- `e2e/reconnect.spec.ts` — offline banner, offline editing, reconnection, server convergence, and reload persistence.
+- `e2e/resilience.spec.ts` — retryable document-metadata failure and unauthorized-document redirect/toast.
+- `e2e/responsive.spec.ts` — 390 px login, dashboard action-menu/overflow behavior, and editor controls/presence visibility.
+- `tsconfig.e2e.json` — strict type-checking for Playwright specs and configuration; wired into the root `type-check` script.
+- `client/src/components/UI/Modal.tsx`, `ConfirmDialog.tsx` — portal focus trap, Escape handling, body-scroll lock, focus restoration, `aria-modal`, labels, and accessible confirmation dialogs.
+- `client/src/components/Dashboard/DocumentCard.tsx` — keyboard action menu, focus return, arrow navigation, mobile-always-visible action button, and `window.document` use where the prop shadows the global.
+- `client/src/pages/DashboardPage.tsx` — retryable inline list error, refresh state, responsive topbar, and accessible sections/actions.
+- `client/src/pages/DocumentPage.tsx` — retryable metadata-load error, read-only title/editor behavior, connection/save status, responsive actions, and accessible history/share triggers.
+- `client/src/components/Editor/CollaborativeEditor.tsx` — explicit editor loading, offline banner, connection error with reload action, and read-only behavior.
+- `client/src/components/Editor/SaveStatus.tsx` — `status`/`alert` semantics, live-region labels, retry action, and screen-reader connection text.
+- `client/src/components/Editor/TitleEditor.tsx` — read-only heading, focused rename input, labels, and busy state.
+- `client/src/components/Editor/RevisionHistory.tsx` — drawer focus trap, Escape handling, focus restoration, retryable load error, accessible preview, restore confirmation, and busy states.
+- `client/src/components/Sharing/ShareModal.tsx`, `MemberList.tsx` — labeled invite controls, loading/error/retry states, role labels, focus behavior, and accessible member actions.
+- `client/src/components/Editor/PresenceBar.tsx` — responsive presence, keyboard tooltips, and accessible user labels.
+- `client/src/pages/LoginPage.tsx`, `RegisterPage.tsx` — labeled fields, `aria-invalid`/`aria-describedby`, inline alerts, busy states, and responsive layout.
+- `client/src/hooks/useCollaboration.ts` — return `null` until the Yjs editor is ready, report offline/saving states accurately, and keep socket authentication current.
+- `client/src/hooks/useDocument.ts` — `fetchOnMount` option for create-only consumers, explicit load errors, and refresh state.
+- `client/src/context/AuthContext.tsx` — one shared bootstrap promise prevents React StrictMode's double mount effect from racing refresh-token rotation and signing the user out.
+- `client/src/index.css` — global `:focus-visible` styling and reduced-motion support.
+- `client/vite.config.ts` — configurable dev host/port/API proxy target for isolated E2E runs; defaults remain `localhost:5173` and `http://localhost:5000`.
+- `server/src/services/collaboration-persistence.service.js` — configurable revision interval; production default remains 30 seconds.
+- `server/src/websocket/index.js` — configurable Socket.IO ping interval/timeout; production defaults remain 10 seconds/30 seconds.
+- `package.json`, `package-lock.json` — `@playwright/test@1.64.1`, `test:e2e`, `test:e2e:list`, `test:e2e:type-check`, and E2E type-checking in root `type-check`.
+- `.gitignore` — Playwright report/artifact/cache directories.
+- `.env.example`, `README.md` — E2E database/ports, safety guard, one-time setup, commands, and coverage.
+- `.github/workflows/ci.yml` — new isolated E2E job (PostgreSQL service, Prisma generation, E2E type-check, Chromium, Playwright run, artifact upload); the existing verify job now runs root type-checking.
+
+Commands run:
+
+- `npm run build` → pass. Client built 1,984 modules; only the pre-existing 833.28 kB chunk-size warning remains. Server `prisma generate` passed.
+- `npm run lint` → pass (client and server).
+- `npm run type-check` → pass (client and E2E specs).
+- `npx tsc --noEmit -p tsconfig.e2e.json` → pass.
+- `npx playwright test --list` → pass; 26 tests in 8 files.
+- `npx playwright install chromium` → pass after one 30-second download timeout and retry. Chrome for Testing 156.0.8078.4, FFmpeg, Chrome Headless Shell, and Winldd are installed.
+- `Test-NetConnection 127.0.0.1:5432` → `TcpTestSucceeded=False`.
+- `Get-Command psql, pg_isready` → not found.
+- `git diff --check` → pass.
+- `npm run test:e2e` → not run because no PostgreSQL server/database is available.
+
+Tests added but not executed:
+
+- Guest routes redirect to login; register/login/logout work through the UI; invalid credentials show an accessible server alert; authenticated users are redirected away from auth pages.
+- Dashboard lists owned documents, creates one, filters/clears search, renames through the keyboard menu, cancels and confirms deletion, and retries a failed list load.
+- Autosave persists content and survives reload; title rename persists; two browsers converge in real time and show presence.
+- Owner invites a viewer; viewer is read-only in the editor and receives 403 from the API; promotion to editor works after rejoin.
+- Revisions v1/v2 are created, v1 previews correctly, restore creates v3, restored content survives reload, and the drawer manages focus.
+- Offline edits are retained, shown as offline, synced after reconnect, and survive reload.
+- Metadata-load failure is retryable; inaccessible documents redirect to the dashboard with a toast.
+- Mobile login/dashboard/editor fit 390 px without horizontal overflow; dashboard actions are visible on touch layouts; desktop-only presence is hidden.
+
+Defects found and fixed:
+
+- React StrictMode invoked the auth bootstrap twice. Because refresh tokens rotate and the old token is revoked conditionally, the second refresh could revoke the first and clear the session. `AuthContext` now shares a single bootstrap promise across effect invocations.
+- The new CI E2E job initially did not generate the Prisma client or type-check the E2E specs. Both steps were added; the verify job now runs root `type-check`.
+- No server API contract was changed. The only server changes are test-configurable timing knobs whose production defaults are unchanged.
+- E2E determinism required waiting for `Saving…` before `Saved`, failing every StrictMode-duplicated load request until retry, and closing the revision drawer with its button after the confirmation dialog unmounts.
+
+Known issues / remaining risks:
+
+- The Playwright suite has not run against a real database, API, or browser. The browser is installed, but the suite still requires PostgreSQL and an existing `collab_docs_e2e` database; the launcher applies migrations but cannot create the database.
+- The CI E2E job has not run on GitHub. It may still expose runtime or timing defects.
+- Database-backed Jest suites remain blocked: `TEST_DATABASE_URL` is unset and PostgreSQL is unavailable. Phase 3/4 migrations have not been applied to a real database in this environment.
+- E2E data is not cleaned between runs. Unique users/titles avoid collisions, but the E2E database grows over time.
+- E2E uses high rate limits, a zero revision interval, and short socket ping intervals. These settings are confined to `e2e/support/start-api.mjs`.
+- The E2E suite runs against the Vite development server and proxy, not the production build or nginx setup.
+- Responsive coverage is a single 390 px viewport; tablet, landscape, zoom, and manual screen-reader testing remain.
+- Accessibility work is structural/automated (labels, live regions, focus traps, keyboard menus); no manual screen-reader audit was performed.
+- The multi-tab refresh-token rotation race documented in S5 remains; the single-tab queue and StrictMode bootstrap fix do not coordinate separate tabs.
+- Yjs rooms remain single-process; socket roles are cached at join; Docker images/compose remain unbuilt and unrun.
+- The pre-existing large client chunk warning remains.
+
+Next session:
+
+- Provision PostgreSQL, create `collab_docs_e2e`, then run `npm run test:e2e` and fix failures without weakening assertions.
+- Set `TEST_DATABASE_URL` to a separate test database, run `npm test --workspace=server`, and verify the Phase 3/4 migrations against a real database.
+- Push and run the CI verify and E2E jobs; capture and fix any CI-only failures.
+- Build and run the Docker images/compose from a clean host, then perform manual screen-reader and tablet/landscape checks.
 
