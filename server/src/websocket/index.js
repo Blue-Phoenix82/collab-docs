@@ -21,6 +21,12 @@ import config from '../config/env.js';
 const pingIntervalMs = Number(process.env.SOCKET_PING_INTERVAL_MS ?? 10000);
 const pingTimeoutMs = Number(process.env.SOCKET_PING_TIMEOUT_MS ?? 30000);
 
+// Socket.IO rejects frames above maxHttpBufferSize before any handler runs.
+// Keep a little headroom above the application limit so updates just over
+// MAX_YJS_UPDATE_BYTES still reach the handler and receive a structured
+// UPDATE_TOO_LARGE error instead of a silent transport disconnect.
+const SOCKET_PACKET_HEADROOM_BYTES = 64 * 1024;
+
 /**
  * Initialize Socket.IO on the given HTTP server.
  * @param {import('http').Server} httpServer
@@ -34,8 +40,9 @@ export function initializeWebSocket(httpServer) {
       credentials: true,
     },
     transports: ['websocket', 'polling'],
-    // Reject oversized frames before they are buffered or parsed.
-    maxHttpBufferSize: MAX_YJS_UPDATE_BYTES,
+    // Reject clearly oversized frames before they are buffered or parsed, while
+    // leaving room for the handler to reject updates just above the app limit.
+    maxHttpBufferSize: MAX_YJS_UPDATE_BYTES + SOCKET_PACKET_HEADROOM_BYTES,
     pingInterval:
       Number.isFinite(pingIntervalMs) && pingIntervalMs > 0 ? pingIntervalMs : 10000,
     pingTimeout:

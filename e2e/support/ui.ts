@@ -10,7 +10,18 @@ export async function loginViaUi(page: Page, user: TestUser): Promise<void> {
   await page.getByRole('button', { name: 'Sign in' }).click();
 
   await expect(page).toHaveURL(/\/dashboard$/);
-  await expect(page.getByRole('heading', { name: 'My Documents' })).toBeVisible();
+  await waitForDashboard(page);
+}
+
+/**
+ * Wait for the authenticated dashboard shell. The "My Documents" heading is
+ * intentionally hidden while the document list is in its error state, so tests
+ * that force a list failure must not depend on it.
+ */
+export async function waitForDashboard(page: Page): Promise<void> {
+  await expect(
+    page.getByRole('link', { name: 'CollabDocs dashboard' })
+  ).toBeVisible();
 }
 
 export async function registerViaUi(page: Page, user: TestUser): Promise<void> {

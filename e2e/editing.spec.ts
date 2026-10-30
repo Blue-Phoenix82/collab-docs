@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, blockExternalFonts } from './support/fixtures';
 import {
   addDocumentMember,
   createDocument,
@@ -114,6 +114,7 @@ test.describe('Editing', () => {
     const ownerEditor = await waitForEditableEditor(page);
 
     const collaboratorContext = await browser.newContext();
+    await blockExternalFonts(collaboratorContext);
     const collaboratorPage = await collaboratorContext.newPage();
 
     try {

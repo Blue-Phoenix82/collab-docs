@@ -6,6 +6,7 @@
 import request from 'supertest';
 import { app } from '../src/app.js';
 import { hashRefreshToken } from '../src/utils/hash.js';
+import { generateRefreshToken, verifyRefreshToken } from '../src/utils/jwt.js';
 import { createTestUser, prisma } from './setup.js';
 
 /**
@@ -49,6 +50,20 @@ function unsignCookieValue(signedValue) {
   }
   return signedValue.slice(2, signedValue.lastIndexOf('.'));
 }
+
+describe('Refresh token generation', () => {
+  it('assigns a unique jti so tokens issued in the same second differ', () => {
+    const payload = { id: 'user-1', email: 'refresh-jti@example.com' };
+    const first = generateRefreshToken(payload);
+    const second = generateRefreshToken(payload);
+
+    expect(first).not.toBe(second);
+    expect(verifyRefreshToken(first).jti).toBeDefined();
+    expect(verifyRefreshToken(second).jti).not.toBe(
+      verifyRefreshToken(first).jti
+    );
+  });
+});
 
 describe('POST /api/auth/register', () => {
   const validPayload = {
@@ -237,6 +252,19 @@ describe('POST /api/auth/refresh', () => {
 
     expect(res.status).toBe(403);
     expect(res.body.success).toBe(false);
+  });
+
+  it('rotates immediately after login without a token collision', async () => {
+    const cookies = await loginAndGetCookies('refresh-immediate@example.com');
+    const csrfToken = getCookieValue(cookies, 'csrfToken');
+
+    const res = await request(app)
+      .post('/api/auth/refresh')
+      .set('Cookie', toCookieHeader(cookies))
+      .set('X-CSRF-Token', csrfToken);
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.accessToken).toBeDefined();
   });
 
   it('rejects a replayed refresh token after rotation', async () => {

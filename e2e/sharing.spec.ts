@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, blockExternalFonts } from './support/fixtures';
 import {
   API_BASE_URL,
   addDocumentMember,
@@ -60,6 +60,7 @@ test.describe('Sharing and roles', () => {
     await expect(dialog).toBeHidden();
 
     const viewerContext = await browser.newContext();
+    await blockExternalFonts(viewerContext);
     const viewerPage = await viewerContext.newPage();
 
     try {
@@ -141,6 +142,7 @@ test.describe('Sharing and roles', () => {
     await expect(memberRow).toBeVisible();
 
     const memberContext = await browser.newContext();
+    await blockExternalFonts(memberContext);
     const memberPage = await memberContext.newPage();
 
     try {

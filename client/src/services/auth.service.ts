@@ -38,9 +38,15 @@ export const authService = {
 
   /**
    * Get the currently authenticated user.
+   * Accepts an explicit token for the bootstrap flow, where the access token
+   * has been refreshed but not yet written to the auth store.
    */
-  async getMe(): Promise<User> {
-    const { data } = await api.get<ApiResponse<User>>('/api/auth/me');
+  async getMe(accessToken?: string): Promise<User> {
+    const { data } = await api.get<ApiResponse<User>>('/api/auth/me', {
+      headers: accessToken
+        ? { Authorization: `Bearer ${accessToken}` }
+        : undefined,
+    });
     return data.data;
   },
 

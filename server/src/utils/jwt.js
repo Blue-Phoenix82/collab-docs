@@ -3,6 +3,7 @@
  * JWT token generation and verification utilities.
  */
 
+import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import config from '../config/env.js';
 
@@ -21,6 +22,11 @@ export function generateAccessToken(payload) {
 
 /**
  * Generate a long-lived refresh token.
+ *
+ * A unique `jti` is required: JWT `iat` has second precision, so signing the
+ * same payload twice in one second would otherwise produce identical tokens.
+ * Refresh rotation stores tokens by hash, and a duplicate would violate the
+ * unique constraint and sign the user out.
  * @param {{ id: string, email: string }} payload
  * @returns {string}
  */
@@ -29,6 +35,7 @@ export function generateRefreshToken(payload) {
     expiresIn: config.jwt.refreshExpiry,
     issuer: 'collab-docs',
     audience: 'collab-docs-client',
+    jwtid: crypto.randomUUID(),
   });
 }
 

@@ -20,13 +20,11 @@ import * as Y from 'yjs';
 import { useEditor, Editor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Collaboration from '@tiptap/extension-collaboration';
-import CollaborationCursor from '@tiptap/extension-collaboration-cursor';
 import Underline from '@tiptap/extension-underline';
 import Link from '@tiptap/extension-link';
 import Placeholder from '@tiptap/extension-placeholder';
 import { useAuth } from '@/hooks/useAuth';
 import { useAuthStore } from '@/store/authStore';
-import { getUserColor } from '@/utils/colors';
 import { SaveStatus } from '@/types';
 import { connectSocket, getSocket } from '@/services/socket.service';
 
@@ -236,26 +234,12 @@ export function useCollaboration(
         Placeholder.configure({
           placeholder: 'Start writing…',
         }),
-        // Y.js collaboration extensions (only when ydoc is ready)
+        // Y.js collaboration extension (only when the Y.Doc is ready).
+        // Remote cursors are intentionally not enabled: the server relays
+        // presence (names/colors) but not Yjs awareness state, so configuring
+        // CollaborationCursor would require a real awareness provider.
         ...(ydocRef.current
-          ? [
-              Collaboration.configure({ document: ydocRef.current, field: 'content' }),
-              CollaborationCursor.configure({
-                // Provider-like object that implements awareness interface
-                provider: {
-                  awareness: {
-                    getStates: () => new Map(),
-                    on: () => {},
-                    off: () => {},
-                    setLocalStateField: () => {},
-                    localClientID: 0,
-                  },
-                },
-                user: user
-                  ? { name: user.name, color: getUserColor(user.name) }
-                  : { name: 'Anonymous', color: '#6366f1' },
-              }),
-            ]
+          ? [Collaboration.configure({ document: ydocRef.current, field: 'content' })]
           : []),
       ],
       editable: !readOnly,

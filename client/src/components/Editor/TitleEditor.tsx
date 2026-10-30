@@ -57,7 +57,7 @@ export function TitleEditor({ title, onSave, readOnly = false }: TitleEditorProp
         onChange={(e) => setValue(e.target.value)}
         onBlur={commit}
         onKeyDown={handleKey}
-        className="text-xl font-bold text-gray-900 bg-transparent border-b-2 border-brand-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 w-full max-w-lg"
+        className="text-xl font-bold text-gray-900 bg-transparent border-b-2 border-brand-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 w-full min-w-0 max-w-lg"
         aria-label="Document title"
         maxLength={500}
       />
@@ -66,8 +66,8 @@ export function TitleEditor({ title, onSave, readOnly = false }: TitleEditorProp
 
   if (readOnly) {
     return (
-      <h1 className="flex items-center gap-2 text-xl font-bold text-gray-900 max-w-lg truncate">
-        <span className="truncate">{title || 'Untitled Document'}</span>
+      <h1 className="flex min-w-0 max-w-lg items-center gap-2 truncate text-xl font-bold text-gray-900">
+        <span className="min-w-0 truncate">{title || 'Untitled Document'}</span>
       </h1>
     );
   }
@@ -77,11 +77,11 @@ export function TitleEditor({ title, onSave, readOnly = false }: TitleEditorProp
       onClick={startEdit}
       disabled={isSaving}
       aria-busy={isSaving}
-      className="group flex items-center gap-2 text-xl font-bold text-gray-900 max-w-lg truncate hover:text-brand-700 cursor-text transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2 rounded-sm"
+      className="group flex w-full min-w-0 max-w-lg items-center gap-2 truncate rounded-sm text-xl font-bold text-gray-900 transition-colors hover:text-brand-700 cursor-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2"
       aria-label={`Document title: ${title}. Click to rename.`}
       title="Click to rename"
     >
-      <span className="truncate">{title || 'Untitled Document'}</span>
+      <span className="min-w-0 truncate">{title || 'Untitled Document'}</span>
       {isSaving ? (
         <Loader2 className="h-4 w-4 text-gray-400 animate-spin shrink-0" aria-hidden="true" />
       ) : (

@@ -53,7 +53,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           bootstrapRef.current ??
           (bootstrapRef.current = (async () => {
             const { accessToken } = await authService.refreshToken();
-            const me = await authService.getMe();
+            // Pass the fresh token explicitly: the store is still empty during
+            // bootstrap, so relying on the request interceptor would send /me
+            // unauthenticated.
+            const me = await authService.getMe(accessToken);
             return { accessToken, user: me };
           })());
 
