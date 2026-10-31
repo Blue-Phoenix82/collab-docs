@@ -2,7 +2,7 @@
 
 Date: 2026-10-30
 Repository: `C:\MultiUser Doc SYS`
-Status: Phase 0 complete (commit `024fff1`); Phase 1a complete (commit `a11ed80`); Phase 1b/1c implementation complete (commit `380afe3`); Phase 2 implementation complete (commit `0c95908`); Phase 3 implementation complete (commit `2543d37`); Phase 4 implementation complete (commit `d4ad875`); Phase 5 implementation complete (commit `eb2a8f0`). Runtime verification is complete against a local PostgreSQL 16.14 instance: Playwright 26/26 and server Jest 96/96 pass, and build, lint, type-check, and `git diff --check` pass.
+Status: Phases 0–5 complete. Phase 5 runtime verification is committed as `e972c75` (docs `21827f6`). Phase 6 local production readiness is complete against a local PostgreSQL 16.14 instance: `collab_docs` was created, migrated, and seeded; development and production-build smoke tests pass; Playwright 26/26 and server Jest 96/96 pass; build, lint, type-check, and `git diff --check` pass. Docker and GitHub Actions CI remain deferred because Docker is not installed and no Git remote is configured.
 
 ## Bottom line
 
@@ -205,6 +205,27 @@ Tasks:
 - Playwright tests for login, dashboard, editing, sharing, revisions, reconnect.
 - Loading, saving, error, and offline UX polish.
 - Responsive and accessibility review.
+
+### Phase 6 — Local production readiness
+
+**Goal:** prove the application can be deployed locally without Docker or a remote CI provider.
+
+Tasks:
+
+- Create, migrate, and seed the application database.
+- Fix the development entry point so `npm run dev` listens.
+- Smoke-test login, editing, persistence, and revisions against the development server.
+- Build the production client and server, then smoke-test the production build.
+- Run the full verification suite.
+- Record deployment gaps that require Docker, GitHub CI, or a durable database.
+
+**Acceptance:**
+
+- A clean local PostgreSQL instance can host the app schema and seed data.
+- `npm run dev` serves the API and client.
+- The production client build works against the production server.
+- Build, lint, type-check, server tests, and Playwright all pass.
+- Docker, CI, nginx, backups, and manual QA gaps are documented.
 
 ---
 
@@ -903,4 +924,61 @@ Next session:
 - Build and run Docker images/compose from a clean host.
 - Perform manual screen-reader and tablet/landscape checks.
 - If remote cursors are required, design and test a real awareness transport instead of re-enabling the removed stub.
+
+### Session log — S7 — 2026-10-31 (Phase 6 local production readiness)
+
+Status: complete for the local-only scope. Docker and GitHub Actions CI were explicitly deferred because Docker is not installed and no Git remote is configured.
+
+Environment:
+
+- Local PostgreSQL 16.14 on `127.0.0.1:5432`, using the temporary portable cluster at `C:\Users\suman\AppData\Local\Temp\opencode\pg-embed`.
+- Databases: `collab_docs` (application), `collab_docs_e2e` (Playwright), and `collab_docs_test` (Jest).
+- Node.js v24.14.1; repository root `C:\MultiUser Doc SYS`.
+
+Changed files:
+
+- `server/nodemon.json` — removed the stale `"exec": "node src/app.js"` override. Nodemon was starting `src/app.js`, which only exports the server, so it exited without listening. `npm run dev` now starts `src/server.js`.
+- `.env`, `server/.env` — local-only and Git-ignored. `DATABASE_URL` password changed from `password` to `postgres` to match the local cluster.
+- `docs/IMPLEMENTATION_HANDOVER.md` — this log, the Phase 6 plan, and the status update.
+
+Database setup:
+
+- Created the missing `collab_docs` database.
+- `npm run db:deploy --workspace=server` → both migrations applied (`20261029200000_init`, `20261029210000_revision_history`).
+- `npm run db:seed --workspace=server` → demo users `alice@example.com`, `bob@example.com`, `carol@example.com` (password `password123`) and documents “Project Proposal” and “Research Notes”.
+
+Commands run and results:
+
+- `npm run build` → pass. Client `tsc && vite build` built 1,983 modules; the pre-existing 828.52 kB chunk-size warning remains. Server `prisma generate` passed.
+- `npm run lint` → pass (client and server).
+- `npm run type-check` → pass (client and E2E specs).
+- `git diff --check` → pass (only Git's expected LF→CRLF notice).
+- `$env:TEST_DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:5432/collab_docs_test?schema=public'; npm test --workspace=server` → **96 passed**, 8 suites (49.752 seconds).
+- `npm run test:e2e` → **26 passed** (1.6 minutes), 8 spec files, Chromium, single worker, isolated API on `5001` and Vite on `5174`, database `collab_docs_e2e`.
+- Development smoke test (`npm run dev`, `http://localhost:5173`) → login, dashboard, open “Project Proposal”, edit/save, reload persistence, and revision drawer passed with no page errors.
+- Production smoke test → API started with `NODE_ENV=production` on `5000` with temporary strong secrets; `client/dist` served over HTTPS on `8443` through a temporary Vite preview proxy (self-signed certificate, `/api` and `/socket.io` proxied to the API). Login, edit/save, reload persistence through the secure refresh cookie, and the revision drawer passed with no page errors.
+
+Defects found and fixed:
+
+- `server/nodemon.json` overrode the entry point with `src/app.js`. Nodemon started the module, which does not call `listen`, then reported a clean exit. Removed the override so the documented `npm run dev` flow works.
+- The local Git-ignored `.env` files used the wrong database password for the local cluster. Corrected them; no tracked secret was changed.
+- Production configuration correctly rejected the development `JWT_ACCESS_SECRET` as a placeholder. The smoke test supplied temporary strong secrets; `server/.env` remains development-only.
+
+Known issues / remaining risks:
+
+- Docker is not installed, so `docker-compose.yml` and both Dockerfiles were not built or run.
+- No Git remote is configured, so `.github/workflows/ci.yml` was not executed on GitHub.
+- The local PostgreSQL cluster is temporary and lives under the OS temp directory; it is not a durable deployment or backup target.
+- The production smoke test used Vite's HTTPS preview proxy, not the committed nginx configuration. nginx SPA fallback, static caching, and WebSocket proxying remain unverified.
+- The production smoke test used a self-signed certificate and temporary secrets. It did not test public DNS, a real TLS certificate, backups, or migration rollback.
+- E2E data is not cleaned between runs. `collab_docs_e2e` had accumulated 126 users, 84 documents, and 15 revisions at the last check; unique fixtures avoid collisions, but retention remains future work.
+- The multi-tab refresh-token rotation race, single-process Yjs rooms, join-time cached socket roles, remote cursor rendering, manual screen-reader testing, tablet/landscape checks, and Firefox/WebKit coverage remain as previously documented.
+- The pre-existing large client bundle warning remains.
+
+Next session:
+
+- Adopt a durable PostgreSQL instance (Neon, Supabase, or a permanent local cluster) and set `DATABASE_URL`, `TEST_DATABASE_URL`, and `E2E_DATABASE_URL`; keep test database names containing `e2e` or `test`.
+- Install Docker or provide a Docker host, then build and run the compose stack and verify nginx, `/health/ready`, REST, and Socket.IO.
+- Add a Git remote and run the CI verify and E2E jobs; fix Linux-only failures.
+- Perform manual screen-reader, tablet/landscape, and Firefox/WebKit checks.
 
