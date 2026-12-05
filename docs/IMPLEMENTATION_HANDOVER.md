@@ -1,8 +1,8 @@
 # Collaborative Docs — Implementation Handover
 
-Date: 2026-10-30
+Date: 2026-12-05
 Repository: `C:\MultiUser Doc SYS`
-Status: Phases 0–5 complete. Phase 5 runtime verification is committed as `e972c75` (docs `21827f6`). Phase 6 local production readiness is complete against a local PostgreSQL 16.14 instance: `collab_docs` was created, migrated, and seeded; development and production-build smoke tests pass; Playwright 26/26 and server Jest 96/96 pass; build, lint, type-check, and `git diff --check` pass. Docker and GitHub Actions CI remain deferred because Docker is not installed and no Git remote is configured.
+Status: Phases 0–6 complete, plus Phase 7 (S8), which moved PostgreSQL out of the OS temp directory into a permanent per-user PostgreSQL 16.16 cluster at `C:\Users\suman\AppData\Local\collab-docs\postgres`, preserved the 3 users, 3 documents, 3 memberships, and 2 revisions from `pg-demo2`, and added start/stop/status scripts. The app, server Jest 96/96, Playwright 26/26, and a development UI smoke test pass against the permanent cluster. Docker and GitHub Actions CI remain deferred because Docker is not installed and no Git remote is configured.
 
 ## Bottom line
 
@@ -981,4 +981,61 @@ Next session:
 - Install Docker or provide a Docker host, then build and run the compose stack and verify nginx, `/health/ready`, REST, and Socket.IO.
 - Add a Git remote and run the CI verify and E2E jobs; fix Linux-only failures.
 - Perform manual screen-reader, tablet/landscape, and Firefox/WebKit checks.
+
+### Session log - S8 - 2026-12-05 (permanent local PostgreSQL)
+
+Status: complete. PostgreSQL now runs from a permanent, per-user installation instead of the OS temp directory. The users, documents, memberships, and revisions found in the surviving `pg-demo2` cluster were preserved. Development smoke tests, server Jest 96/96, Playwright 26/26, build, lint, and type-check all pass.
+
+Environment:
+
+- PostgreSQL 16.16 portable install at `C:\Users\suman\AppData\Local\collab-docs\postgres\16`.
+- Cluster data at `...\postgres\data`, logs at `...\postgres\logs\postgres.log`.
+- One-time recovery export at `...\postgres\backup\collab_docs-export-2026-12-05T09-53-21-080Z.json`.
+- Databases: `collab_docs` (application), `collab_docs_test` (Jest), and `collab_docs_e2e` (Playwright).
+- Listens on `127.0.0.1:5432` only. No Windows service, administrator rights, Docker, or cloud database is required.
+- The superuser password and all connection URLs live only in the Git-ignored `.env` files.
+
+Recovery and migration:
+
+- The original `pg-embed` cluster under `%TEMP%\opencode` had lost its `PG_VERSION` and data files; it was unrecoverable.
+- An intact `pg-demo2` cluster (PostgreSQL 19 beta) still contained `collab_docs`. It was started read-only for inspection and then exported.
+- The public application tables were exported to JSON: 3 users, 3 documents, 3 memberships, and 2 revisions. `bytea` values such as `documents.yjs_state` were preserved as base64. Refresh tokens were intentionally excluded.
+- The new 16.16 cluster was initialized, the three databases were created, both Prisma migrations were applied, and the rows were imported in foreign-key order.
+- Verification confirmed the counts, the three demo accounts, all document titles, both revisions, and the 1,275-byte Yjs state for “Project Proposal” (`content_format = yjs-xml-fragment`, `revision_version = 2`).
+- Because refresh tokens were skipped, all users must sign in again.
+- `pg-demo2` and the JSON export are retained until the new cluster is fully accepted and cleanup is approved.
+
+Changed files:
+
+- `scripts/pg-common.ps1`, `scripts/pg-start.ps1`, `scripts/pg-stop.ps1`, `scripts/pg-status.ps1` - new lifecycle scripts for the portable cluster.
+- `package.json` - added `db:start`, `db:stop`, and `db:status`.
+- `e2e/support/start-api.mjs` - resolves `E2E_DATABASE_URL` from the environment or the Git-ignored `server/.env` / root `.env` instead of requiring the old hard-coded credentials.
+- `.env`, `server/.env` - local-only and Git-ignored; point `DATABASE_URL`, `TEST_DATABASE_URL`, and `E2E_DATABASE_URL` at the new cluster.
+- `README.md` - documents the portable PostgreSQL lifecycle, data locations, and E2E configuration.
+- `docs/IMPLEMENTATION_HANDOVER.md` - this log and status update.
+
+Commands run and results:
+
+- `npm run db:status` → running; `npm run db:start` → already running; `npm run db:stop` then `npm run db:start` → clean restart with all preserved rows intact.
+- `npm test --workspace=server` → **96 passed**, 8 suites (42.9 seconds), using `TEST_DATABASE_URL` from `server/.env`.
+- `npm run test:e2e` → **26 passed** (1.3 minutes), 8 spec files, Chromium, single worker; the launcher resolved `E2E_DATABASE_URL` from `server/.env` and applied migrations.
+- Development UI smoke test (`npm run dev`, `http://localhost:5173`) → signed in as `alice@example.com`; opened “Project Proposal”, “Research Notes”, and “Cloud Migration Plan”; created a temporary document, saved an edit, verified it after reload, then deleted it; no page errors.
+- `npm run build` → pass; client built 1,983 modules. The pre-existing 828.52 kB chunk-size warning remains.
+- `npm run lint` → pass (client and server).
+- `npm run type-check` → pass (client and E2E specs).
+- `git diff --check` → pass (only Git's expected LF→CRLF notices).
+
+Known issues / remaining risks:
+
+- The cluster does not start automatically after a reboot; run `npm run db:start`.
+- There is no scheduled backup yet. The JSON export is a one-time recovery artifact, not a backup policy.
+- E2E data still accumulates in `collab_docs_e2e`; unique fixtures avoid collisions.
+- `pg-demo2` still occupies space under `%TEMP%\opencode` until cleanup is approved.
+- Remote cursor rendering, socket role revalidation, the multi-tab refresh-token race, single-process Yjs rooms, Docker, and CI remain open as previously documented.
+
+Next session:
+
+- Resume the collaboration roadmap: remote cursors/awareness first, then socket role revalidation, then the multi-tab refresh-token fix.
+- Or move to production deployment once a database host, Docker, and a Git remote are available.
+- Optionally remove `pg-demo2` and the temporary export after accepting the permanent cluster, and add a scheduled `pg_dump` backup.
 

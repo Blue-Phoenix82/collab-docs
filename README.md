@@ -231,6 +231,27 @@ Events (Server → Client):
 - PostgreSQL 14+
 - npm 8+
 
+### Portable local PostgreSQL (Windows)
+
+This workspace uses a per-user PostgreSQL 16.16 install at
+`%LOCALAPPDATA%\collab-docs\postgres`. It does not require administrator rights
+and does not install a Windows service. The scripts in `scripts/` manage the
+cluster:
+
+```powershell
+npm run db:start    # start the cluster and wait until it accepts connections
+npm run db:status   # show status, data directory, and log path
+npm run db:stop     # stop the cluster
+```
+
+Binaries live in `%LOCALAPPDATA%\collab-docs\postgres\16`, cluster data in
+`%LOCALAPPDATA%\collab-docs\postgres\data`, and logs in
+`%LOCALAPPDATA%\collab-docs\postgres\logs\postgres.log`. Set
+`COLLAB_DOCS_PG_ROOT` or `COLLAB_DOCS_PG_PORT` to override the defaults.
+
+The cluster does not start automatically after a reboot. Run `npm run db:start`
+before `npm run dev`, tests, or Prisma commands.
+
 ### 1. Clone and install
 
 ```bash
@@ -284,6 +305,7 @@ Copy `.env.example` to `.env` and configure:
 |----------|-------------|---------|
 | `DATABASE_URL` | PostgreSQL connection string | `postgresql://postgres:pass@localhost:5432/collab_docs` |
 | `TEST_DATABASE_URL` | Isolated database used by tests; must differ from `DATABASE_URL` | `.../collab_docs_test` |
+| `E2E_DATABASE_URL` | Isolated database used by Playwright; must differ from `DATABASE_URL` | `.../collab_docs_e2e` |
 | `JWT_ACCESS_SECRET` | Access-token signing secret (32+ chars, unique) | random string |
 | `JWT_REFRESH_SECRET` | Refresh-token signing secret (32+ chars, unique) | different random string |
 | `JWT_ACCESS_EXPIRY` | Access token lifetime | `15m` |
@@ -369,7 +391,9 @@ proxies in front of Express so rate limiting sees real client IPs.
 
 ```bash
 # Backend tests require an isolated PostgreSQL database.
-# Set TEST_DATABASE_URL in server/.env or the environment first.
+# Start PostgreSQL, then set TEST_DATABASE_URL in server/.env or the
+# environment. It must point at a database other than DATABASE_URL.
+npm run db:start
 cd server
 npm test
 
@@ -396,7 +420,8 @@ The Playwright suite runs against real API, client, Socket.IO, and PostgreSQL
 processes. It is deliberately isolated from development data:
 
 - The API runs on `5001`, the client on `5174`, and the browser suite uses a
-  dedicated database. Default:
+  dedicated database. `E2E_DATABASE_URL` is read from the environment,
+  `server/.env`, or the root `.env`; if none is set, the fallback is
   `postgresql://postgres:postgres@127.0.0.1:5432/collab_docs_e2e?schema=public`.
 - `e2e/support/start-api.mjs` refuses to start if the E2E database name does not
   contain `e2e` or `test`, or if it matches `DATABASE_URL` in the environment,
@@ -407,7 +432,8 @@ processes. It is deliberately isolated from development data:
 One-time setup:
 
 ```bash
-# Create the isolated database (example using psql).
+# Start the local cluster and create the isolated database (example using psql).
+npm run db:start
 createdb -h 127.0.0.1 -U postgres collab_docs_e2e
 
 # Install the Chromium browser used by the suite.

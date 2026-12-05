@@ -18,8 +18,12 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../
 
 const apiPort = process.env.E2E_API_PORT ?? '5001';
 const clientPort = process.env.E2E_CLIENT_PORT ?? '5174';
+// Resolve the E2E database from the environment or the Git-ignored local env
+// files, so local credentials are not hard-coded in tracked source.
 const databaseUrl =
   process.env.E2E_DATABASE_URL?.trim() ||
+  parseEnvFile(path.join(repoRoot, 'server', '.env')).E2E_DATABASE_URL?.trim() ||
+  parseEnvFile(path.join(repoRoot, '.env')).E2E_DATABASE_URL?.trim() ||
   'postgresql://postgres:postgres@127.0.0.1:5432/collab_docs_e2e?schema=public';
 
 function parseEnvFile(filePath) {
