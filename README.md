@@ -439,6 +439,12 @@ services.
 Both migrations run automatically before each start. The production URL serves
 the React app, REST API, and Socket.IO over HTTPS from the same origin.
 
+This service was connected as a public repository, so a GitHub push does **not**
+start a deploy automatically. Use **Manual Deploy → Deploy latest commit** in
+Render, or connect the Render GitHub App for your account to enable
+push-to-deploy. The Blueprint configuration in `render.yaml` enables it by
+default when Render can manage the repository.
+
 ### 3. Production behavior
 
 - `server/src/app.js` serves `client/dist` and the SPA fallback only when

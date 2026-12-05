@@ -1058,7 +1058,7 @@ Production serving and release:
 - Added `render.yaml` (Ohio, free plan, Node 24.14.1, health check `/health/ready`) and `.node-version`.
 - Build command explicitly includes dev dependencies so Vite and TypeScript are available during the Render build.
 - `.gitignore` now covers `.env.*`, database dumps, and backup directories while keeping `.env.example` tracked.
-- Commit `f2442ae` was pushed to the public repository https://github.com/Blue-Phoenix82/collab-docs. GitHub Actions `verify` and `e2e` both passed.
+- Commit `f2442ae` was pushed to the public repository https://github.com/Blue-Phoenix82/collab-docs. GitHub Actions `verify` and `e2e` both passed, and passed again for the deployment-record commit `3abc514`.
 - Render web service `srv-dca24j97lnhs73a46bp0` (Ohio, free, Node 24.23.0, auto-deploy from `main`) builds with `npm ci --include=dev && npm run build` and starts with `npm run db:deploy --workspace=server && node server/src/server.js`.
 - First deploy failed with `P1012: Environment variable not found: DATABASE_URL`. The manual service had **no environment variables at all**. Added `NODE_ENV`, `DATABASE_URL`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `COOKIE_SECRET`, `TRUST_PROXY`, `JWT_ACCESS_EXPIRY`, `JWT_REFRESH_EXPIRY`, and `LOG_LEVEL`; the next deploy went live.
 - The service was created manually, so Render's health check path is empty. Set **Settings → Health Check Path** to `/health/ready` if you want Render to gate deploys on readiness.
@@ -1071,6 +1071,7 @@ Verification run:
 
 Known issues / remaining work:
 
+- The current service is connected as a **public repository**, so GitHub pushes do not trigger deploys. Commit `3abc514` was deployed with **Manual Deploy**. Connect the Render GitHub App or keep deploying manually.
 - `/health/ready` is not configured as the Render health check because the service was created manually; the blueprint would set it.
 - The Neon direct connection from this network was intermittently slow; production queries are acceptable but the full Jest suite is not reliable against Neon from here.
 - `@neon/config`, `@neon/env`, and `neon.ts` appeared in the working tree during this session and are not part of the deployment commit.
