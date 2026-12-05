@@ -419,6 +419,26 @@ Set these environment variables in Render:
 to Render's `RENDER_EXTERNAL_URL`. Set it explicitly only for a custom domain
 or a comma-separated list of extra origins.
 
+If you create the service manually instead of applying the blueprint, add every
+variable above before the first deploy. The start command runs
+`prisma migrate deploy`, which fails with `P1012: Environment variable not found:
+DATABASE_URL` when `DATABASE_URL` is missing. Also set **Settings → Health Check
+Path** to `/health/ready`; it is not configured automatically on manual
+services.
+
+### Live deployment
+
+| Item | Value |
+|------|-------|
+| Public URL | **https://collab-docs-0dzb.onrender.com** |
+| Render service | `srv-dca24j97lnhs73a46bp0` (Ohio, free plan) |
+| Repository | https://github.com/Blue-Phoenix82/collab-docs |
+| Database | Neon `collab_docs`, `us-east-2`, PostgreSQL 18.7 |
+| CI | GitHub Actions `verify` + `e2e` |
+
+Both migrations run automatically before each start. The production URL serves
+the React app, REST API, and Socket.IO over HTTPS from the same origin.
+
 ### 3. Production behavior
 
 - `server/src/app.js` serves `client/dist` and the SPA fallback only when
