@@ -6,6 +6,9 @@
 
 import 'dotenv/config';
 import http from 'http';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
@@ -129,6 +132,53 @@ app.get('/api/docs.json', (_req, res) => {
   res.setHeader('Content-Type', 'application/json');
   res.send(swaggerSpec);
 });
+
+// ── Static Client (production single-origin deployment) ───────────────────────
+// Render serves the API, Socket.IO, and the built React app from this one
+// process. In development Vite owns the client, so this block is skipped.
+const clientDistPath = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../client/dist',
+);
+
+if (config.isProduction) {
+  if (existsSync(clientDistPath)) {
+    app.use(
+      express.static(clientDistPath, {
+        index: false,
+        setHeaders(res, filePath) {
+          // Vite emits content-hashed filenames under /assets, so they can be
+          // cached indefinitely. index.html is handled separately below.
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      }),
+    );
+
+    // SPA fallback for client-side routes. API, Socket.IO, and health routes
+    // keep their own handlers so unknown endpoints still return JSON 404s.
+    app.get('*', (req, res, next) => {
+      if (
+        req.path === '/api' ||
+        req.path.startsWith('/api/') ||
+        req.path === '/socket.io' ||
+        req.path.startsWith('/socket.io/') ||
+        req.path === '/health' ||
+        req.path.startsWith('/health/')
+      ) {
+        return next();
+      }
+
+      res.setHeader('Cache-Control', 'no-cache');
+      return res.sendFile(path.join(clientDistPath, 'index.html'));
+    });
+  } else {
+    logger.warn(
+      `Client build not found at ${clientDistPath}. Run "npm run build" before starting in production.`,
+    );
+  }
+}
 
 // ── 404 Handler ───────────────────────────────────────────────────────────────
 app.use((_req, res) => {

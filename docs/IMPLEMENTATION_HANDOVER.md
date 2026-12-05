@@ -1039,3 +1039,45 @@ Next session:
 - Or move to production deployment once a database host, Docker, and a Git remote are available.
 - Optionally remove `pg-demo2` and the temporary export after accepting the permanent cluster, and add a scheduled `pg_dump` backup.
 
+### Session log - S9 - 2026-12-05 (Neon cloud database and Render production prep)
+
+Status: cloud database migrated; production serving implemented; Render deployment pending. No GitHub repository exists yet and no Render service has been created.
+
+Cloud database:
+
+- Neon project in `us-east-2` (PostgreSQL 18.7). Databases created: `collab_docs` (production), `collab_docs_test`, and `collab_docs_e2e`.
+- Both Prisma migrations were applied to all three databases.
+- A data-only local dump was restored into `collab_docs`: 4 users, 3 documents, 4 memberships, and 12 revisions. `refresh_tokens` and `_prisma_migrations` were excluded.
+- Verification: all three documents are present with their Yjs state (`Project Proposal` 1,974 bytes, `Research Notes` 691 bytes, `Cloud Migration Plan` 1,265 bytes). Refresh-token count is 0, so users sign in again.
+- `server/.env` now points `DATABASE_URL` at the Neon direct endpoint. `TEST_DATABASE_URL` and `E2E_DATABASE_URL` stay on the isolated local databases because the Jest suite's 5-second per-test timeout is too short for the India-to-us-east-2 round trip and the suite is destructive. CI continues to use an ephemeral PostgreSQL service.
+
+Production serving:
+
+- `server/src/app.js` serves `client/dist` with an SPA fallback only when `NODE_ENV=production`. `/api`, `/socket.io`, and `/health` are excluded. Hashed `/assets` are immutable for one year; `index.html` is `no-cache`.
+- `server/src/config/env.js` falls back to `RENDER_EXTERNAL_URL` when `CLIENT_ORIGIN` is unset.
+- Added `render.yaml` (Ohio, free plan, Node 24.14.1, health check `/health/ready`) and `.node-version`.
+- Build command explicitly includes dev dependencies so Vite and TypeScript are available during the Render build.
+- `.gitignore` now covers `.env.*`, database dumps, and backup directories while keeping `.env.example` tracked.
+
+Verification run:
+
+- `npm run build` - pass; client 1,983 modules, 828.52 kB bundle warning remains.
+- `npm run lint` - pass.
+- `npm run type-check` - pass.
+- `npm test --workspace=server` against the isolated local database - **96 passed**, 8 suites.
+- Production smoke test on `http://127.0.0.1:5050` with `NODE_ENV=production` and the Neon database - `/health/ready` reported `database: up`; `/` and an arbitrary client route served the built app; `/assets/*` returned the hashed JS with immutable caching; `/api/does-not-exist` returned JSON 404; the Socket.IO polling handshake succeeded; login as `alice@example.com` succeeded and returned a `Secure; HttpOnly; SameSite=Strict` refresh cookie plus the readable CSRF cookie; `/api/documents` returned all three preserved documents.
+
+Known issues / remaining work:
+
+- No Git remote or GitHub repository yet. Render cannot connect until the repository is created and pushed.
+- No Render service or public URL yet.
+- The Neon direct connection from this network was intermittently slow; production queries are acceptable but the full Jest suite is not reliable against Neon from here.
+- `@neon/config`, `@neon/env`, and `neon.ts` appeared in the working tree during this session and are not part of the deployment commit.
+- Free-tier caveats remain: Render sleeps after inactivity and Neon can suspend when idle; no backup schedule or uptime monitor yet.
+
+Next session:
+
+- Commit the production changes, create the public GitHub repository, and push `main`; confirm the CI workflow passes.
+- Create the Render web service from `render.yaml`, enter the Neon `DATABASE_URL`, and verify the public HTTPS URL.
+- After acceptance, add a backup schedule and uptime check, then retire the local PostgreSQL cluster.
+

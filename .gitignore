@@ -9,12 +9,10 @@ build/
 .next/
 out/
 
-# Environment variables
+# Environment variables — never commit real credentials
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
+.env.*
+!.env.example
 
 # Logs
 logs/
@@ -33,6 +31,14 @@ pids
 # Prisma
 server/prisma/dev.db
 server/prisma/dev.db-journal
+
+# Database dumps and backups
+*.dump
+*.dump.gz
+*.sql.gz
+*.backup
+backups/
+server/prisma/backups/
 
 # Testing
 coverage/
@@ -59,3 +65,4 @@ docker-volumes/
 # Misc
 *.tsbuildinfo
 .eslintcache
+.neon

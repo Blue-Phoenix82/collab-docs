@@ -177,8 +177,11 @@ const cookieSecret = validateSecret(
   { productionOnly: true },
 );
 
+// Render exposes its public URL automatically as RENDER_EXTERNAL_URL. Using it
+// as a fallback keeps the same-origin deployment working without duplicating
+// the URL in two places. CLIENT_ORIGIN still wins when explicitly configured.
 const clientOrigins = parseClientOrigins(
-  optional('CLIENT_ORIGIN', 'http://localhost:5173'),
+  optional('CLIENT_ORIGIN', optional('RENDER_EXTERNAL_URL', 'http://localhost:5173')),
   isProduction,
 );
 

@@ -355,6 +355,86 @@ node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
 
 ---
 
+## ☁️ Cloud Deployment (Neon + Render)
+
+Production runs as **one Render web service**: Express serves the REST API,
+Socket.IO, and the built React app from the same origin. Neon hosts PostgreSQL.
+
+### 1. Cloud database (Neon)
+
+- Create a Neon project and database.
+- Copy the **direct** connection string (the host without `-pooler`) and keep
+  `sslmode=require`. Migrations and a long-lived Node process work best on the
+  direct endpoint.
+- Apply the committed migrations:
+
+```bash
+$env:DATABASE_URL='postgresql://.../collab_docs?sslmode=require'
+npm run db:deploy --workspace=server
+```
+
+- To copy existing data, take a data-only dump and restore it after the
+  migrations have run:
+
+```bash
+pg_dump --no-owner --no-privileges --data-only \
+  --exclude-table=_prisma_migrations \
+  --exclude-table=refresh_tokens \
+  --format=custom --file=collab_docs.dump "$LOCAL_DATABASE_URL"
+
+pg_restore --no-owner --no-privileges --data-only \
+  --dbname="$NEON_DATABASE_URL" collab_docs.dump
+```
+
+`refresh_tokens` is intentionally excluded, so every user signs in once.
+`_prisma_migrations` stays owned by `prisma migrate deploy`.
+
+- Tests delete every row. Keep `TEST_DATABASE_URL` and `E2E_DATABASE_URL`
+  pointed at isolated databases; never point them at the production database.
+
+### 2. Render web service
+
+`render.yaml` contains the blueprint. Create a **Web Service** from the GitHub
+repository, branch `main`, runtime Node, region Ohio (close to the Neon
+`us-east-2` project), and the free plan.
+
+```text
+Build:  npm ci --include=dev && npm run build
+Start:  npm run db:deploy --workspace=server && node server/src/server.js
+Health: /health/ready
+```
+
+Set these environment variables in Render:
+
+| Variable | Value |
+|----------|-------|
+| `NODE_ENV` | `production` |
+| `DATABASE_URL` | Neon direct connection string |
+| `JWT_ACCESS_SECRET` | random 48-byte secret |
+| `JWT_REFRESH_SECRET` | different random 48-byte secret |
+| `COOKIE_SECRET` | another random 48-byte secret |
+| `TRUST_PROXY` | `1` |
+
+`CLIENT_ORIGIN` is optional on Render: when it is unset, the server falls back
+to Render's `RENDER_EXTERNAL_URL`. Set it explicitly only for a custom domain
+or a comma-separated list of extra origins.
+
+### 3. Production behavior
+
+- `server/src/app.js` serves `client/dist` and the SPA fallback only when
+  `NODE_ENV=production`. `/api`, `/socket.io`, and `/health` are never handled
+  by the fallback.
+- Hashed files under `/assets` are cached for one year; `index.html` is
+  `no-cache`.
+- The API applies `prisma migrate deploy` before the server starts.
+- Render free services sleep after inactivity; the first request after a wake
+  can take about a minute. Neon free databases can also suspend when idle.
+
+Never commit `.env` files, database dumps, or generated secrets. They are
+covered by `.gitignore`.
+
+---
+
 ## 🐳 Docker Setup
 
 ```bash
